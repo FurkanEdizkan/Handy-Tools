@@ -9,11 +9,13 @@ import (
 	"github.com/furkandedizkan/handy-tools/internal/tools/archive"
 )
 
-// cmdExtract handles `htools extract <archive> --out DIR ...`.
+// cmdExtract handles `htools extract <archive> [--out DIR] ...`. Without --out
+// it extracts smartly into a fresh folder next to the archive (or under
+// archive.default_destination); with --out it extracts straight into DIR.
 func cmdExtract(ctx context.Context, cfg config.Config, args []string) int {
 	fs := flag.NewFlagSet("extract", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	out := fs.String("out", ".", "destination directory")
+	out := fs.String("out", "", "extract straight into this directory (default: a new folder next to the archive)")
 	password := fs.String("password", "", "optional archive password")
 	auto := fs.Bool("auto-multi-part", cfg.Archive.AutoExtractMultiPart, "proceed without confirmation on .partN volumes")
 	overwrite := fs.Bool("overwrite", cfg.Archive.OverwriteByDefault, "replace existing files in the destination")
@@ -27,9 +29,14 @@ func cmdExtract(ctx context.Context, cfg config.Config, args []string) int {
 		return usageErr(os.Stderr, "extract", "need exactly one archive path")
 	}
 
+	dest, smart := *out, *out == ""
+	if smart {
+		dest = cfg.Archive.DefaultDestination
+	}
 	ch := archive.Extract(ctx, archive.ExtractRequest{
 		Source:        srcs[0],
-		Destination:   *out,
+		Destination:   dest,
+		Smart:         smart,
 		Password:      *password,
 		Overwrite:     *overwrite,
 		AutoMultiPart: *auto,

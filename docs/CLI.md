@@ -32,7 +32,13 @@ handy convert a.png b.png c.png --format webp --out ./converted
 # Pack a zip:
 handy pack ./project --format zip --output project.zip
 
-# Extract any archive (zip / tar.gz / 7z / rar / …):
+# Extract any archive (zip / tar.gz / tar.xz / 7z / rar / bare .gz …).
+# With no --out it lands in a new folder next to the archive: bundle/
+# (bundle-1/ if taken). An archive holding a single top-level folder is not
+# re-nested, and a failed run leaves nothing behind.
+handy extract bundle.tar.gz
+
+# Or extract straight into a directory you choose:
 handy extract bundle.tar.gz --out ./extracted
 
 # Inspect first (good for multi-part RAR / 7z):

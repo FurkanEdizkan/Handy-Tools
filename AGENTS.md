@@ -182,13 +182,17 @@ binary (`unrar` / `7z`) is on PATH. **Call this before
 
 #### `archive_extract`
 
-Extract an archive into `destination`. zip / tar variants are pure-Go;
-RAR and 7z need the `unrar` / `7z` binaries.
+Extract an archive. zip / tar variants and bare `.gz` / `.bz2` / `.xz` /
+`.zst` streams are pure-Go; RAR and 7z need the `unrar` / `7z` binaries.
+Omit `destination` to extract into a new, non-clobbering folder next to the
+archive (`bundle/`, `bundle-1/`, …; a single top-level entry is placed
+directly instead of being re-nested) — the final path is in the terminal
+message.
 
 | Field             | Type     | Required | Notes                                                                                      |
 | ----------------- | -------- | -------- | ------------------------------------------------------------------------------------------ |
 | `source`          | string   | yes      | Absolute path of the archive to extract.                                                   |
-| `destination`     | string   | yes      | Absolute directory to extract into.                                                        |
+| `destination`     | string   | no       | Absolute directory to extract straight into. Omit for the smart folder next to the archive. |
 | `parts`           | string[] | no       | Multi-part volume paths (`.partN.rar`, `.7z.00N`). Use `archive_inspect` first to enumerate. |
 | `password`        | string   | no       | Password for encrypted archives.                                                           |
 | `overwrite`       | bool     | no       | Overwrite existing files in `destination`.                                                 |

@@ -93,6 +93,11 @@ Archive pack is always atomic — writes to `<output>.partial` then renames
 on success, removes on failure. No `--rollback` flag because there's
 nothing to opt into.
 
+Smart extract (no destination given) is atomic the same way: it extracts
+into a hidden `.<archive>.handy-partial-*` sibling directory and only moves
+the result to its final, non-clobbering name on success; on any failure
+or cancel the staging directory is removed.
+
 ## How to repro the canonical scenarios
 
 The three situations that drove this design:
@@ -139,6 +144,7 @@ regression-tested.
 | Tool package — rename | [TestRunMixedBatchScenario, TestRunPermissionDeniedPerFile, TestRunRollbackUndoesEarlierRenames](../internal/tools/rename/rename_test.go) |
 | Tool package — image batch | [TestBatchConvertMixedBatchScenario, TestBatchConvertAllFail](../internal/tools/image/image_test.go) |
 | Tool package — strip-meta | [TestRunMixedBatchScenario, TestRunInPlaceRollbackRestoresOriginal, TestRunNonInPlaceRollbackDeletesWrittenOutputs](../internal/tools/stripmeta/stripmeta_test.go) |
+| Tool package — archive smart extract | [TestSmartExtractFailureLeavesNoStaging, TestSmartExtractMultiEntryGetsStemFolderThenUnique](../internal/tools/archive/smart_test.go) |
 | Tool package — archive pack | [TestCompressMixedSourceScenario, TestCompressNoPartialOnSuccess, TestCompressRemovesPartialOnFailure](../internal/tools/archive/compress_test.go) |
 | Shared helpers | [TestStatInputs, TestCheckOutputDirWritable, TestClassifyFSError, TestCoalesceFailureCode](../internal/tools/tools_test.go), [TestRollbackStackReplaysInReverse](../internal/tools/rollback_test.go) |
 | HTTP wire | [TestHashRunFailuresCrossTheWire, TestHashRunFailuresOmittedWhenAllSucceed](../internal/api/http/handlers_failures_test.go) |

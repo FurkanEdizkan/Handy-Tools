@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"path/filepath"
 
 	"github.com/furkandedizkan/handy-tools/internal/tools"
 	"github.com/furkandedizkan/handy-tools/internal/tools/archive"
@@ -37,7 +38,13 @@ func (h *ArchiveHandler) Extract(ctx context.Context, p ExtractParams, emit func
 	if err != nil {
 		return err
 	}
-	dst, err := h.Opts.CheckPath(p.Destination)
+	// An empty destination means smart extraction next to the archive.
+	smart := p.Destination == ""
+	dstPath := p.Destination
+	if smart {
+		dstPath = filepath.Dir(src)
+	}
+	dst, err := h.Opts.CheckPath(dstPath)
 	if err != nil {
 		return err
 	}
@@ -53,6 +60,7 @@ func (h *ArchiveHandler) Extract(ctx context.Context, p ExtractParams, emit func
 		Source:        src,
 		Parts:         parts,
 		Destination:   dst,
+		Smart:         smart,
 		Password:      p.Password,
 		Overwrite:     p.Overwrite,
 		AutoMultiPart: p.AutoMultiPart,

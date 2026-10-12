@@ -17,7 +17,7 @@ type archiveInspectInput struct {
 
 type archiveExtractInput struct {
 	Source        string   `json:"source" jsonschema:"absolute path of the archive to extract"`
-	Destination   string   `json:"destination" jsonschema:"absolute directory to extract into"`
+	Destination   string   `json:"destination,omitempty" jsonschema:"absolute directory to extract straight into; omit to extract into a new non-clobbering folder next to the archive (a single top-level entry is not re-nested)"`
 	Parts         []string `json:"parts,omitempty" jsonschema:"optional list of multi-part volume paths (use archive_inspect first to enumerate)"`
 	Password      string   `json:"password,omitempty" jsonschema:"password for encrypted archives"`
 	Overwrite     bool     `json:"overwrite,omitempty" jsonschema:"overwrite existing files in destination"`
@@ -68,7 +68,7 @@ func registerArchiveTools(srv *mcp.Server, h *handlers) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "archive_extract",
-		Description: "Extract an archive into destination. zip/tar are pure-Go; RAR and 7z need the unrar / 7z binaries.",
+		Description: "Extract an archive (zip, tar, tar.gz/bz2/xz/zst, bare .gz/.bz2/.xz/.zst, rar, 7z). Omit destination to extract next to the archive. zip/tar/streams are pure-Go; RAR and 7z need the unrar / 7z binaries.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in archiveExtractInput) (*mcp.CallToolResult, any, error) {
 		res := drainProgress(ctx, "archive", "extract", func(emit func(tools.Progress) error) error {
 			return h.Archive.Extract(ctx, server.ExtractParams{

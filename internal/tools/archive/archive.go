@@ -42,10 +42,15 @@ const (
 	FormatRar
 	FormatSevenZ
 	FormatTarXz
+	// Bare compressed streams (a single file, no tar inside): notes.txt.gz.
+	FormatGz
+	FormatBz2
+	FormatXz
+	FormatZst
 )
 
 func (f Format) String() string {
-	return [...]string{"unknown", "zip", "tar", "tar.gz", "tar.bz2", "tar.zst", "rar", "7z", "tar.xz"}[f]
+	return [...]string{"unknown", "zip", "tar", "tar.gz", "tar.bz2", "tar.zst", "rar", "7z", "tar.xz", "gz", "bz2", "xz", "zst"}[f]
 }
 
 // Inspection is the result of Inspect.
@@ -147,6 +152,12 @@ type ExtractRequest struct {
 	Password      string
 	Overwrite     bool
 	AutoMultiPart bool // when true, multi-part archives proceed without confirmation
+	// Smart treats Destination as a parent directory (default: the archive's
+	// own directory) and extracts into a fresh folder there: <stem>/ for a
+	// multi-entry archive, or the single top-level entry itself so a
+	// foo.zip holding foo/ doesn't land at foo/foo/. Names never clobber
+	// (foo-1/, ...), and a failed run leaves nothing behind.
+	Smart bool
 }
 
 // Extract performs the extraction. Multi-part archives where AutoMultiPart is
@@ -171,6 +182,9 @@ func Extract(ctx context.Context, req ExtractRequest) <-chan tools.Progress {
 			}
 		}
 
+		if req.Smart && req.Destination == "" {
+			req.Destination = filepath.Dir(req.Source)
+		}
 		if err := os.MkdirAll(req.Destination, 0o755); err != nil {
 			emit(tools.Progress{Completed: true, Err: &tools.Error{
 				Code: tools.ClassifyFSError(err), Message: "create destination", Detail: err.Error()},
@@ -207,8 +221,23 @@ func Extract(ctx context.Context, req ExtractRequest) <-chan tools.Progress {
 			return
 		}
 
+		parent := req.Destination
+		if req.Smart {
+			tmp, err := os.MkdirTemp(parent, "."+filepath.Base(req.Source)+".handy-partial-")
+			if err != nil {
+				emit(tools.Progress{Completed: true, Err: &tools.Error{
+					Code: tools.ClassifyFSError(err), Message: "create staging directory", Detail: err.Error()},
+				})
+				return
+			}
+			// Removed on every exit path; after a successful finalize it is
+			// either already renamed away or an empty husk.
+			defer os.RemoveAll(tmp)
+			req.Destination = tmp
+		}
+
 		emit(tools.Progress{Level: tools.SeverityInfo,
-			Message: fmt.Sprintf("extracting %s archive into %s", ins.Format, req.Destination)})
+			Message: fmt.Sprintf("extracting %s archive into %s", ins.Format, parent)})
 
 		switch ins.Format {
 		case FormatZip:
@@ -223,6 +252,8 @@ func Extract(ctx context.Context, req ExtractRequest) <-chan tools.Progress {
 			err = extractTar(ctx, req, emit, zstdOpener)
 		case FormatTarXz:
 			err = extractTar(ctx, req, emit, xzOpener)
+		case FormatGz, FormatBz2, FormatXz, FormatZst:
+			err = extractStream(ctx, req, emit, streamOpeners[ins.Format])
 		case FormatRar:
 			err = extractViaBinary(ctx, "unrar", []string{"x", "-y"}, req.Source, req.Destination, req.Password, emit)
 		case FormatSevenZ:
@@ -241,8 +272,18 @@ func Extract(ctx context.Context, req ExtractRequest) <-chan tools.Progress {
 			}
 			return
 		}
-		emit(tools.Progress{Completed: true, Fraction: 1, Level: tools.SeverityInfo,
-			Message: "extraction complete"})
+		msg := "extraction complete"
+		if req.Smart {
+			final, err := finalizeSmart(req.Destination, parent, req.Source)
+			if err != nil {
+				emit(tools.Progress{Completed: true, Err: &tools.Error{
+					Code: tools.ClassifyFSError(err), Message: "move extracted files into place", Detail: err.Error(),
+				}})
+				return
+			}
+			msg = "extracted to " + final
+		}
+		emit(tools.Progress{Completed: true, Fraction: 1, Level: tools.SeverityInfo, Message: msg})
 	}()
 	return ch
 }
@@ -275,6 +316,14 @@ func detectFormat(path string) Format {
 		return FormatRar
 	case strings.HasSuffix(lower, ".7z") || sevenZVolumeRE.MatchString(lower):
 		return FormatSevenZ
+	case strings.HasSuffix(lower, ".gz"):
+		return resolveStream(path, FormatGz)
+	case strings.HasSuffix(lower, ".bz2"):
+		return resolveStream(path, FormatBz2)
+	case strings.HasSuffix(lower, ".xz"):
+		return resolveStream(path, FormatXz)
+	case strings.HasSuffix(lower, ".zst"):
+		return resolveStream(path, FormatZst)
 	}
 	return sniff(path)
 }
@@ -299,12 +348,64 @@ func sniff(path string) Format {
 	if bytes.HasPrefix(head, []byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c}) {
 		return FormatSevenZ
 	}
-	// xz stream magic (0xFD '7' 'z' 'X' 'Z' 0x00). We only support xz inside a
-	// tar, so an extension-less xz stream is assumed to be tar.xz.
-	if bytes.HasPrefix(head, []byte{0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00}) {
-		return FormatTarXz
+	switch {
+	case bytes.HasPrefix(head, []byte{0x1f, 0x8b}):
+		return resolveStream(path, FormatGz)
+	case bytes.HasPrefix(head, []byte("BZh")):
+		return resolveStream(path, FormatBz2)
+	case bytes.HasPrefix(head, []byte{0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00}):
+		return resolveStream(path, FormatXz)
+	case bytes.HasPrefix(head, []byte{0x28, 0xb5, 0x2f, 0xfd}):
+		return resolveStream(path, FormatZst)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err == nil && hasTarHeader(f) {
+		return FormatTar
 	}
 	return FormatUnknown
+}
+
+// streamOpeners decodes each bare compressed-stream format; tarOf maps it to
+// the tar format it becomes when the payload turns out to be a tarball.
+var (
+	streamOpeners = map[Format]tarOpener{
+		FormatGz: gzipOpener, FormatBz2: bzip2Opener, FormatXz: xzOpener, FormatZst: zstdOpener,
+	}
+	tarOf = map[Format]Format{
+		FormatGz: FormatTarGz, FormatBz2: FormatTarBz2, FormatXz: FormatTarXz, FormatZst: FormatTarZst,
+	}
+)
+
+// resolveStream peeks inside a compressed stream: a tarball inside means the
+// tar format (data.gz holding a tar extracts as a tree), anything else is a
+// single compressed file.
+func resolveStream(path string, bare Format) Format {
+	f, err := os.Open(path) //nolint:gosec
+	if err != nil {
+		return bare
+	}
+	defer f.Close()
+	r, err := streamOpeners[bare](f)
+	if err != nil {
+		return bare
+	}
+	if c, ok := r.(interface{ Close() }); ok { // zstd decoder owns goroutines
+		defer c.Close()
+	}
+	if hasTarHeader(r) {
+		return tarOf[bare]
+	}
+	return bare
+}
+
+// hasTarHeader reports whether r starts with a POSIX/GNU tar header ("ustar"
+// magic at offset 257). Pre-POSIX v7 tars have no magic and read as a plain
+// stream, which only matters when they also lack a .tar extension.
+func hasTarHeader(r io.Reader) bool {
+	block := make([]byte, 512)
+	if _, err := io.ReadFull(r, block); err != nil {
+		return false
+	}
+	return bytes.Equal(block[257:262], []byte("ustar"))
 }
 
 // findRarParts locates .partN.rar siblings (or .r00 / .r01 legacy style).
@@ -602,6 +703,89 @@ func extractTar(ctx context.Context, req ExtractRequest, emit emitFn, open tarOp
 				BytesDone: done, BytesTotal: totalCompressed, Fraction: frac})
 		}
 	}
+}
+
+// extractStream decompresses a bare stream (notes.txt.gz) into a single file
+// in the destination named after the source minus its compression suffix.
+func extractStream(ctx context.Context, req ExtractRequest, emit emitFn, open tarOpener) error {
+	f, err := os.Open(req.Source) //nolint:gosec
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var total int64
+	if st, statErr := f.Stat(); statErr == nil {
+		total = st.Size()
+	}
+	cr := tools.NewCountingReader(f)
+	r, err := open(bufio.NewReaderSize(cr, tarReadBuf))
+	if err != nil {
+		return err
+	}
+	if c, ok := r.(interface{ Close() }); ok {
+		defer c.Close()
+	}
+
+	name := filepath.Base(req.Source)
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".gz", ".bz2", ".xz", ".zst":
+		name = name[:len(name)-len(filepath.Ext(name))]
+	default:
+		// Sniffed without a known suffix: stripping nothing would make the
+		// output collide with (and with Overwrite, truncate) the source.
+		name += ".out"
+	}
+	out := filepath.Join(req.Destination, name)
+	if !req.Overwrite {
+		if _, err := os.Stat(out); err == nil {
+			return fmt.Errorf("output exists: %s", out)
+		}
+	}
+	stop := tools.Ticker(ctx, func(p tools.Progress) { emit(p) }, 0,
+		func() (float64, int64, int64) {
+			done := cr.Count()
+			frac := 0.0
+			if total > 0 {
+				frac = float64(done) / float64(total)
+			}
+			return frac, done, total
+		},
+		tools.Progress{Level: tools.SeverityInfo, CurrentItem: name})
+	defer stop()
+
+	w, err := os.OpenFile(out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644) //nolint:gosec
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(w, r); err != nil { //nolint:gosec // user-chosen input
+		w.Close()
+		return err
+	}
+	return w.Close()
+}
+
+// finalizeSmart moves a Smart extraction out of its staging dir: a single
+// top-level entry is lifted straight into parent, otherwise the staging dir
+// itself becomes parent/<archive stem>. Either way the name is made unique.
+func finalizeSmart(staging, parent, source string) (string, error) {
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		return "", err
+	}
+	from := staging
+	stem, _ := tools.SplitOutputExt(filepath.Base(source))
+	want := filepath.Join(parent, stem)
+	if len(entries) == 1 {
+		from = filepath.Join(staging, entries[0].Name())
+		want = filepath.Join(parent, entries[0].Name())
+	} else if err := os.Chmod(staging, 0o755); err != nil { // MkdirTemp makes it 0700
+		return "", err
+	}
+	final, err := tools.NextUniquePath(want)
+	if err != nil {
+		return "", err
+	}
+	return final, os.Rename(from, final)
 }
 
 // ---- shell-out (rar / 7z) ---------------------------------------------------
