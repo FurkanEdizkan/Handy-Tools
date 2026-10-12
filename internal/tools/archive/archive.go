@@ -204,6 +204,14 @@ func Extract(ctx context.Context, req ExtractRequest) <-chan tools.Progress {
 			return
 		}
 
+		if ins.Format == FormatUnknown {
+			emit(tools.Progress{Completed: true, Err: &tools.Error{
+				Code:    tools.CodeUnsupportedInput,
+				Message: "not a recognised archive",
+				Detail:  "supported: zip, tar, tar.gz/bz2/xz/zst, .gz/.bz2/.xz/.zst, rar, 7z",
+			}})
+			return
+		}
 		if ins.MultiPart && len(ins.MissingParts) > 0 {
 			emit(tools.Progress{Completed: true, Err: &tools.Error{
 				Code:    tools.CodeBadRequest,

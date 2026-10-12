@@ -12,6 +12,8 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
+
+	"github.com/furkandedizkan/handy-tools/internal/tools"
 )
 
 func gzWrap(w io.Writer) (io.WriteCloser, error) { return gzip.NewWriter(w), nil }
@@ -145,5 +147,21 @@ func TestSmartExtractFailureLeavesNoStaging(t *testing.T) {
 	}
 	if got := strings.Join(listDir(t, dir), ","); got != "broken.tar.gz" {
 		t.Fatalf("leftovers after failure: %s", got)
+	}
+}
+
+func TestExtractNonArchiveIsUnsupportedInput(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(src, []byte("not an archive"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	progress := collect(Extract(context.Background(), ExtractRequest{Source: src, Smart: true}))
+	last := progress[len(progress)-1]
+	if last.Err == nil || last.Err.Code != tools.CodeUnsupportedInput {
+		t.Fatalf("got %+v, want UNSUPPORTED_INPUT", last.Err)
+	}
+	if got := strings.Join(listDir(t, dir), ","); got != "photo.png" {
+		t.Fatalf("leftovers: %s", got)
 	}
 }
