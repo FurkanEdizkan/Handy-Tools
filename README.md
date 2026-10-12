@@ -34,8 +34,9 @@ pick whichever surface fits the moment.
 - **Images** — Convert between PNG, JPEG, GIF, BMP, TIFF, and (with
   ImageMagick) WebP / HEIC. Resize, strip metadata, batch a whole
   folder.
-- **Archives** — Pack and extract zip, tar, gz, bz2, zst pure-Go;
+- **Archives** — Pack and extract zip, tar, gz, bz2, xz, zst pure-Go;
   multi-part RAR and 7z when the matching binary is installed.
+  `handy bundle.zip` extracts into a fresh `bundle/` folder next to it.
 - **PDFs** — Merge, split, extract text, render pages to images.
 - **Integrity** — Hash files (MD5 / SHA-256 / BLAKE3), verify a
   sha256sum manifest, diff two directory trees.

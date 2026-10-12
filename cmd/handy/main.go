@@ -57,9 +57,9 @@ type routeResult struct {
 	BadVerb  string   // the unknown verb, when Decision == decUnknown
 }
 
-// route is a pure function so it can be unit-tested without touching the
-// filesystem or process state. main() turns the routeResult into actual
-// I/O and a syscall.Exec.
+// route is free of process state so it can be unit-tested directly; its only
+// I/O is one stat, to treat `handy <existing file>` as `handy extract <file>`.
+// main() turns the routeResult into actual I/O and a syscall.Exec.
 func route(args []string) routeResult {
 	if len(args) == 0 {
 		return routeResult{Decision: decExecBackend, Backend: "htools-gui"}
@@ -83,6 +83,12 @@ func route(args []string) routeResult {
 		// have seen as a direct invocation.
 		return routeResult{Decision: decExecBackend, Backend: "htools", Args: args}
 	}
+	// `handy foo.zip` — targeting a file means "open it", which for the
+	// archive-first toolbox is extract. htools decides whether it really is
+	// an archive; handy stays a router.
+	if info, err := os.Stat(head); err == nil && info.Mode().IsRegular() {
+		return routeResult{Decision: decExecBackend, Backend: "htools", Args: append([]string{"extract"}, args...)}
+	}
 	return routeResult{Decision: decUnknown, BadVerb: head}
 }
 
@@ -92,6 +98,8 @@ func helpText() string {
 Usage:
   handy                    Launch the desktop app (same as: handy gui)
   handy <verb> [args...]   Run a CLI tool, daemon, or MCP server
+  handy <archive>          Extract it into a new folder next to it
+                           (same as: handy extract <archive>)
 
 Terminal verbs (re-execs htools):
   convert      Convert images between formats

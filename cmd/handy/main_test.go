@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,6 +82,26 @@ func TestRunPrintsHelp(t *testing.T) {
 	for _, want := range []string{"convert", "serve", "mcp", "gui", "--version"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help missing %q; got:\n%s", want, out)
+		}
+	}
+}
+
+func TestRouteExistingFileExtracts(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "bundle.zip")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := route([]string{file, "--quiet"})
+	want := []string{"extract", file, "--quiet"}
+	if got.Decision != decExecBackend || got.Backend != "htools" || !equalArgs(got.Args, want) {
+		t.Fatalf("file: got %+v, want htools %v", got, want)
+	}
+	// Directories and missing paths are still unknown subcommands.
+	for _, p := range []string{dir, filepath.Join(dir, "missing.zip")} {
+		if got := route([]string{p}); got.Decision != decUnknown {
+			t.Errorf("%s: got decision %d, want decUnknown", p, got.Decision)
 		}
 	}
 }

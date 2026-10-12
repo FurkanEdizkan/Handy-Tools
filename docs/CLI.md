@@ -38,6 +38,9 @@ handy pack ./project --format zip --output project.zip
 # re-nested, and a failed run leaves nothing behind.
 handy extract bundle.tar.gz
 
+# Shorthand — point handy at any file and it extracts it:
+handy bundle.tar.gz
+
 # Or extract straight into a directory you choose:
 handy extract bundle.tar.gz --out ./extracted
 
