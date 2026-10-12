@@ -5,7 +5,9 @@
    * `File[]`. Both arrive through the same `onfiles` callback. Styled by the
    * design system's `.dropzone` rules in styles/gui.css.
    */
+  import { onMount } from 'svelte';
   import { pickFiles } from '../native';
+  import { claimOpenFiles } from '../stores/openfiles';
 
   interface Props {
     multiple?: boolean;
@@ -24,6 +26,14 @@
   }: Props = $props();
 
   let over = $state(false);
+
+  // In the desktop app, files dropped anywhere on the window (or opened via
+  // "Open with") arrive as absolute paths and land here while mounted.
+  onMount(() =>
+    claimOpenFiles((paths) => {
+      if (!disabled) onfiles?.(multiple ? paths : paths.slice(0, 1));
+    }),
+  );
 
   function emit(list: FileList | null): void {
     if (!list || list.length === 0) return;

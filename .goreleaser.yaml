@@ -146,6 +146,8 @@ archives:
     files:
       - LICENSE
       - README.md
+      # Icon for the "Open with Handy Tools" desktop entry install.sh writes.
+      - docs/brand/wrenly.svg
 
   # New GUI archive (webkit2gtk-4.1 ABI) — install.sh on Ubuntu 24.04+
   # picks this one based on `ldconfig -p`. Same internal binary name,
@@ -158,6 +160,8 @@ archives:
     files:
       - LICENSE
       - README.md
+      # Icon for the "Open with Handy Tools" desktop entry install.sh writes.
+      - docs/brand/wrenly.svg
 
 source:
   enabled: true

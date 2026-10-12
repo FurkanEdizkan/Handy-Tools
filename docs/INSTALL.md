@@ -20,7 +20,10 @@ verifies it against `checksums.txt`, and drops `handy`, `htools`, `htoolsd`,
 and `htools-mcp` into `$HOME/.local/bin`.
 
 On **linux/amd64** it also pulls a second tarball and installs `htools-gui`
-— the Wails desktop app — alongside the CLI binaries. Pass `--no-gui`
+— the Wails desktop app — alongside the CLI binaries, and registers an
+"Open with Handy Tools" desktop entry for archives (zip, tar.*, gz, bz2, xz,
+zst, 7z, rar) under `~/.local/share/applications`. It is only offered under
+"Open with"; your default archive app is left unchanged. Pass `--no-gui`
 (or `HANDY_TOOLS_NO_GUI=1`) to skip it on headless servers and container
 builds. macOS and linux/arm64 don't get the GUI today; the installer
 prints a one-line note and continues with the CLI binaries.

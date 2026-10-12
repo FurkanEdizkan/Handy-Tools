@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isDesktop, pickFiles, pickFolder, reveal } from './native';
+import { initialFiles, isDesktop, onOpenFiles, pickFiles, pickFolder, reveal } from './native';
 
 afterEach(() => {
   delete (window as unknown as { go?: unknown }).go;
+  delete (window as unknown as { runtime?: unknown }).runtime;
 });
 
 /** installApp stubs the Wails-injected window.go.main.App. */
@@ -17,6 +18,31 @@ describe('native — plain browser (no Wails runtime)', () => {
     expect(await pickFiles()).toEqual([]);
     expect(await pickFolder()).toBe('');
     await expect(reveal('/x')).resolves.toBeUndefined();
+    expect(await initialFiles()).toEqual([]);
+    expect(() => onOpenFiles(() => {})()).not.toThrow();
+  });
+});
+
+describe('native — open files (Wails runtime present)', () => {
+  it('relays handy:open-files events and launch files', async () => {
+    let handler: ((...d: unknown[]) => void) | undefined;
+    const off = vi.fn();
+    (window as unknown as { runtime: unknown }).runtime = {
+      EventsOn: (name: string, cb: (...d: unknown[]) => void) => {
+        expect(name).toBe('handy:open-files');
+        handler = cb;
+        return off;
+      },
+    };
+    installApp({ InitialFiles: vi.fn(async () => ['/a.zip']) });
+
+    const got: string[][] = [];
+    const unsub = onOpenFiles((p) => got.push(p));
+    handler?.(['/b.tar.gz']);
+    unsub();
+    expect(got).toEqual([['/b.tar.gz']]);
+    expect(off).toHaveBeenCalled();
+    expect(await initialFiles()).toEqual(['/a.zip']);
   });
 });
 

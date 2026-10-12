@@ -119,7 +119,7 @@ describe('groupArchives', () => {
 
   it('honours "alongside" destination mode', () => {
     const { groups } = groupArchives([item('/downloads/x.zip')], 'alongside', '/ignored');
-    expect(groups[0].destDir).toBe('/downloads/x');
+    expect(groups[0].destDir).toBe(''); // backend smart extract next to the archive
   });
 
   it('dedupes member entries when the user drops the same path twice', () => {

@@ -45,6 +45,14 @@ const RAR_PART_RE = /\.part\d+\.rar$/i;
 const SEVENZ_VOL_RE = /\.7z\.\d+$/i;
 const LEGACY_RAR_RE = /\.r\d+$/i;
 
+const ARCHIVE_RE = /\.(zip|tar|tgz|tbz2|txz|tzst|gz|bz2|xz|zst|rar|7z)$/i;
+
+/** isArchive reports whether path looks like something extract can open. */
+export function isArchive(path: string): boolean {
+  const base = basenameOf(path);
+  return ARCHIVE_RE.test(base) || RAR_PART_RE.test(base) || SEVENZ_VOL_RE.test(base) || LEGACY_RAR_RE.test(base);
+}
+
 export function archiveStem(path: string): string {
   const base = basenameOf(path);
   if (COMPOUND_EXTS.test(base)) return base.replace(COMPOUND_EXTS, '');
@@ -60,17 +68,18 @@ export type ExtractDestMode = 'into' | 'alongside';
 /**
  * computeExtractDestDir picks the per-archive output directory. `into` mode
  * appends the archive's stem as a subfolder under the user-chosen path so
- * multiple independent archives never collide. `alongside` mode anchors that
- * subfolder next to the archive itself.
+ * multiple independent archives never collide. `alongside` mode returns ""
+ * so the backend extracts smartly next to the archive: a fresh, never
+ * clobbering folder (foo/, foo-1/, …) that doesn't re-nest a single
+ * top-level folder.
  */
 export function computeExtractDestDir(
   sourcePath: string,
   mode: ExtractDestMode,
   userDir: string,
 ): string {
-  const stem = archiveStem(sourcePath);
-  const base = mode === 'alongside' ? dirOf(sourcePath) : userDir.replace(/[/\\]+$/, '');
-  return `${base}/${stem}`;
+  if (mode === 'alongside') return '';
+  return `${userDir.replace(/[/\\]+$/, '')}/${archiveStem(sourcePath)}`;
 }
 
 export interface RunOutcome {

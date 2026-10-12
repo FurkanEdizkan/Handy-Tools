@@ -113,6 +113,17 @@ func main() {
 		Menu:      appMenu(app),
 		OnStartup: app.startup,
 		Bind:      []any{app},
+		// Real absolute paths for files dropped anywhere on the window; the
+		// webview's own drop (File objects with no path) is turned off.
+		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true, DisableWebViewDrop: true},
+		// "Open with Handy Tools" on a second file hands it to the running
+		// window instead of starting another app.
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "io.github.furkandedizkan.handy-tools",
+			OnSecondInstanceLaunch: func(d options.SecondInstanceData) {
+				app.openFiles(existingFiles(d.Args, d.WorkingDirectory))
+			},
+		},
 	}); err != nil {
 		log.Fatalf("htools-gui: %v", err)
 	}

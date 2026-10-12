@@ -12,9 +12,10 @@
   import { basenameOf, resolveSources, runJob, type ResolvedSource } from './run';
   import { groupArchives } from './extract-grouping';
   import { pushPopup, dismissPopup } from '../stores/notifications';
+  import { takePendingExtract } from '../stores/openfiles';
 
   let sources = $state<PickedFile[]>([]);
-  let destMode = $state<ExtractDestMode>('into');
+  let destMode = $state<ExtractDestMode>('alongside');
   let destination = $state('');
   let overwrite = $state(false);
   let autoMultiPart = $state(true);
@@ -36,6 +37,9 @@
       ),
     ];
   }
+  // Archives opened with the app or dropped on another page arrive here.
+  addSources(takePendingExtract());
+
   function removeSource(index: number): void {
     sources = sources.filter((_, i) => i !== index);
   }
@@ -200,7 +204,7 @@
   <div class="panel">
     <div class="panel-head">
       <span>Archives</span>
-      <span class="right">zip · 7z · rar · tar · gz · bz2 · zst</span>
+      <span class="right">zip · 7z · rar · tar · gz · bz2 · xz · zst</span>
     </div>
     <div class="panel-body">
       <Dropzone
@@ -266,7 +270,8 @@
         />
         <div class="sub" style="margin-top:6px">
           {#if destMode === 'alongside'}
-            Each archive extracts into a sibling folder named after itself.
+            Each archive extracts into a new folder next to it (never overwriting an
+            existing one); an archive holding a single folder isn’t nested again.
           {:else}
             Each archive gets its own subfolder under this path to avoid collisions.
           {/if}

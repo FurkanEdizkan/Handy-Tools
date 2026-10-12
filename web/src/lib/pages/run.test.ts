@@ -4,6 +4,7 @@ import {
   archiveStem,
   basenameOf,
   computeExtractDestDir,
+  isArchive,
   dirOf,
   resolveSources,
   runJob,
@@ -91,9 +92,22 @@ describe('computeExtractDestDir', () => {
     expect(computeExtractDestDir('/in/set.part01.rar', 'into', '/out')).toBe('/out/set');
   });
 
-  it('anchors next to the source in "alongside" mode', () => {
-    expect(computeExtractDestDir('/in/foo.zip', 'alongside', '')).toBe('/in/foo');
-    expect(computeExtractDestDir('/in/sub/big.tar.gz', 'alongside', '/other')).toBe('/in/sub/big');
+  it('leaves "alongside" to the backend smart extract (empty destination)', () => {
+    expect(computeExtractDestDir('/in/foo.zip', 'alongside', '')).toBe('');
+    expect(computeExtractDestDir('/in/sub/big.tar.gz', 'alongside', '/other')).toBe('');
+  });
+});
+
+describe('isArchive', () => {
+  it('recognises archives, bare streams and multi-part volumes', () => {
+    for (const p of ['/a.zip', '/a.TAR.GZ', '/a.tgz', '/notes.txt.gz', '/a.xz', '/a.7z.001', '/a.part2.rar', '/a.r00']) {
+      expect(isArchive(p), p).toBe(true);
+    }
+  });
+  it('rejects everything else', () => {
+    for (const p of ['/a.png', '/a.pdf', '/zip', '/a.zip.txt']) {
+      expect(isArchive(p), p).toBe(false);
+    }
   });
 });
 

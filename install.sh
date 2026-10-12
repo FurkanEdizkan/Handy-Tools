@@ -93,7 +93,8 @@ The desktop GUI ships only on linux/amd64 (Wails + libwebkit2gtk); on other
 platforms or with --no-gui the script installs only the four CLI binaries.
 
 Uninstall removes the handy, htools, htoolsd, htools-mcp, htools-gui binaries
-from the install dir (default $HOME/.local/bin or --dir), the config dir
+from the install dir (default $HOME/.local/bin or --dir), the "Open with"
+desktop entry and icon under $XDG_DATA_HOME (~/.local/share), the config dir
 ($HANDY_TOOLS_CONFIG parent or $XDG_CONFIG_HOME/handy-tools or
 ~/.config/handy-tools), and the cache dir ($XDG_CACHE_HOME/handy-tools or
 ~/.cache/handy-tools). User-created output files are never touched. Prompts
@@ -160,7 +161,10 @@ resolve_cache_dir() {
 do_uninstall() {
   cfg_dir=$(resolve_config_dir)
   cache_dir=$(resolve_cache_dir)
+  data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  # Binaries plus the desktop entry + icon install_desktop_entry writes.
   bins="$INSTALL_DIR/handy $INSTALL_DIR/htools $INSTALL_DIR/htoolsd $INSTALL_DIR/htools-mcp $INSTALL_DIR/htools-gui"
+  bins="$bins $data_home/applications/handy-tools.desktop $data_home/icons/hicolor/scalable/apps/handy-tools.svg"
 
   log "uninstall plan"
   for b in $bins; do
@@ -366,6 +370,34 @@ done
 # pipeline produces both tarballs (`handy-tools-gui_*` for 4.0,
 # `handy-tools-gui-webkit41_*` for 4.1); we pick the one that matches
 # what's actually loadable on this host.
+# install_desktop_entry registers htools-gui with the desktop so archives
+# offer "Open with Handy Tools" (and dropping them on the window works).
+# It only adds an option to the menu and never becomes the default handler.
+# Exec uses the absolute path because the install dir often isn't on the
+# desktop session's PATH.
+install_desktop_entry() {
+  data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  mkdir -p "$data_home/applications" "$data_home/icons/hicolor/scalable/apps" || return 0
+  if [ -f "$tmp/docs/brand/wrenly.svg" ]; then
+    install -m 0644 "$tmp/docs/brand/wrenly.svg" "$data_home/icons/hicolor/scalable/apps/handy-tools.svg"
+  fi
+  cat > "$data_home/applications/handy-tools.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Handy Tools
+Comment=Extract archives and convert files, locally
+Exec="$INSTALL_DIR/htools-gui" %F
+Icon=handy-tools
+Terminal=false
+Categories=Utility;Archiving;Compression;
+MimeType=application/zip;application/x-tar;application/gzip;application/x-gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip2-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-7z-compressed;application/vnd.rar;application/x-rar;
+DESKTOP
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$data_home/applications" >/dev/null 2>&1 || true
+  fi
+  ok "registered \"Open with Handy Tools\" for archives"
+}
+
 GUI_INSTALLED=0
 if [ "$NO_GUI" = "1" ]; then
   log "skipping desktop GUI install (--no-gui set)"
@@ -405,6 +437,7 @@ else
           install -m 0755 "$tmp/htools-gui" "$INSTALL_DIR/htools-gui"
           ok "installed $(amber "$INSTALL_DIR/htools-gui")"
           GUI_INSTALLED=1
+          install_desktop_entry
         else
           warn "htools-gui missing from GUI tarball — skipping"
         fi

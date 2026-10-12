@@ -13,10 +13,17 @@ interface WailsApp {
   PickFiles(): Promise<string[]>;
   PickFolder(): Promise<string>;
   Reveal(path: string): Promise<void>;
+  InitialFiles(): Promise<string[] | null>;
+}
+
+/** The slice of the Wails JS runtime we use (window.runtime). */
+interface WailsRuntime {
+  EventsOn(name: string, cb: (...data: unknown[]) => void): () => void;
 }
 
 interface WailsWindow {
   go?: { main?: { App?: WailsApp } };
+  runtime?: WailsRuntime;
 }
 
 /** wailsApp returns the bound App, or null in a plain browser. */
@@ -70,4 +77,30 @@ export async function reveal(path: string): Promise<void> {
   } catch {
     /* best-effort — a failed reveal must not surface as an error */
   }
+}
+
+/**
+ * initialFiles resolves to the files the desktop app was launched with
+ * ("Open with Handy Tools"), once. [] in a browser or on error.
+ */
+export async function initialFiles(): Promise<string[]> {
+  const app = wailsApp();
+  if (!app) return [];
+  try {
+    return (await app.InitialFiles()) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * onOpenFiles subscribes to files dropped on the desktop window or opened
+ * from a second launch (absolute paths). Returns an unsubscribe; a no-op in a
+ * browser.
+ */
+export function onOpenFiles(cb: (paths: string[]) => void): () => void {
+  const rt =
+    typeof window === 'undefined' ? undefined : (window as unknown as WailsWindow).runtime;
+  if (!rt) return () => {};
+  return rt.EventsOn('handy:open-files', (paths) => cb((paths as string[]) ?? []));
 }
