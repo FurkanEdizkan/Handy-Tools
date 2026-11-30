@@ -13,7 +13,10 @@ publish = false
 bzip2 = "0.6"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder", "optimization"] }
+sevenz-rust2 = { version = "0.27", features = ["deflate", "zstd"] }
+tar = "0.4"
 tempfile = "3.27"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "zstd", "aes-crypto"] }
 zstd = { version = "0.14", default-features = false, features = ["zstdmt"] }
 
 [profile.release]
