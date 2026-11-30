@@ -3,6 +3,9 @@
 //! The engine is synchronous. Callers share an [`Arc<Progress>`] with it and poll the
 //! counters from another thread; cancelling flips a flag that the next read observes.
 
+pub mod codec;
+pub mod format;
+
 use std::fmt;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

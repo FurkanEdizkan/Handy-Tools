@@ -10,6 +10,11 @@ repository = "https://github.com/FurkanEdizkan/Handy-Tools"
 publish = false
 
 [dependencies]
+bzip2 = "0.6"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder", "optimization"] }
+tempfile = "3.27"
+zstd = { version = "0.14", default-features = false, features = ["zstdmt"] }
 
 [profile.release]
 lto = "thin"
