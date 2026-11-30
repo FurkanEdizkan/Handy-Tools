@@ -110,10 +110,11 @@ fn run(req: &ExtractRequest, p: &Arc<Progress>) -> Result<Outcome> {
             sevenz_entries(counted(src, p)?, password, &mut w)?
         }
         Format::SevenZ | Format::Rar => {
-            return Err(Error::new(
-                Code::UnsupportedInput,
-                "RAR and split 7z archives are not supported yet",
-            ));
+            // The tool reads every volume itself; its progress is opaque, so report none.
+            p.total.store(0, Ordering::Relaxed);
+            let fresh = staging.is_some();
+            let overwrite = req.overwrite || fresh;
+            crate::external::extract(src, format, &root, password, overwrite, fresh, p)?;
         }
     }
     w.report();

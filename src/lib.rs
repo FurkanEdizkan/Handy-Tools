@@ -5,6 +5,7 @@
 
 pub mod codec;
 pub mod compress;
+pub mod external;
 pub mod extract;
 pub mod format;
 
