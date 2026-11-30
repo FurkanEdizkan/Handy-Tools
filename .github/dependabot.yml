@@ -13,6 +13,11 @@ updates:
     labels:
       - dependencies
       - rust
+    ignore:
+      # ctrlc 3.5 links Apple frameworks via dispatch2/objc2, which the zig
+      # cross-build for macOS can't provide. Stay on 3.4.x.
+      - dependency-name: "ctrlc"
+        versions: [">=3.5"]
     groups:
       codecs:
         patterns:

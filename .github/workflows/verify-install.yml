@@ -41,24 +41,27 @@ jobs:
       - name: Install from the published release
         env:
           # On `release: published`, github.event.release.tag_name is set.
-          # On workflow_dispatch, fall back to the input.
+          # On workflow_dispatch / workflow_call, fall back to the input.
           HANDY_TOOLS_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -eu
           # install.sh accepts both "v1.2.3" and "1.2.3"; strip the prefix
           # to keep this script unambiguous.
           VER="${HANDY_TOOLS_VERSION#v}"
+          mkdir -p "$HOME/.claude"
           curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh" \
             | HANDY_TOOLS_VERSION="$VER" sh
 
-      - name: Verify binaries on PATH
+      - name: Verify handy and the agent skill
         env:
           HANDY_TOOLS_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -eu
           export PATH="$HOME/.local/bin:$PATH"
-          htools --version
-          htoolsd --version
+          handy --version
           VER="${HANDY_TOOLS_VERSION#v}"
-          htools --version | grep -q "$VER" || { echo "::error::version mismatch — expected $VER in htools --version"; exit 1; }
-          htoolsd --version | grep -q "$VER" || { echo "::error::version mismatch — expected $VER in htoolsd --version"; exit 1; }
+          handy --version | grep -q "$VER" || { echo "::error::version mismatch: expected $VER in handy --version"; exit 1; }
+          test -f "$HOME/.claude/skills/handy/SKILL.md" || { echo "::error::agent skill not installed"; exit 1; }
+          mkdir -p smoke/d && echo hi > smoke/d/a.txt && cd smoke
+          handy d --json | grep -q '"ok":true'
+          rm -rf d && handy d.* --json | grep -q '"ok":true' && test "$(cat d/a.txt)" = hi

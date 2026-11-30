@@ -11,7 +11,8 @@ publish = false
 
 [dependencies]
 bzip2 = "0.6"
-ctrlc = { version = "3.5", features = ["termination"] }
+# 3.5 pulls Apple frameworks (dispatch2/objc2) that break the zig cross-build for macOS.
+ctrlc = { version = "~3.4.7", features = ["termination"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 gzp = { version = "2.0", default-features = false, features = ["deflate_rust"] }
 lexopt = "0.3"
