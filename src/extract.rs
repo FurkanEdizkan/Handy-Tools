@@ -6,7 +6,7 @@
 //! leaves nothing behind.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -18,7 +18,8 @@ use crate::codec::{self, READ_BUF};
 use crate::format::{self, Codec, Format};
 use crate::{Code, CountingReader, Error, Progress, Result};
 
-const WRITE_BUF: usize = 1 << 20;
+/// One copy buffer per job, reused for every entry.
+const COPY_BUF: usize = 1 << 20;
 
 #[derive(Debug, Clone, Default)]
 pub struct ExtractRequest {
@@ -96,6 +97,8 @@ fn run(req: &ExtractRequest, p: &Arc<Progress>) -> Result<Outcome> {
         p,
         links: 0,
         special: 0,
+        buf: vec![0; COPY_BUF],
+        made_dir: PathBuf::new(),
     };
     let password = req.password.as_deref();
 
@@ -169,6 +172,10 @@ struct Writer<'a> {
     p: &'a Progress,
     links: u64,
     special: u64,
+    buf: Vec<u8>,
+    /// Last directory known to exist; archives list siblings together, so this skips
+    /// most `create_dir_all` calls (each costs a failing mkdir plus a stat).
+    made_dir: PathBuf,
 }
 
 impl Writer<'_> {
@@ -182,6 +189,7 @@ impl Writer<'_> {
         let path = self.target(name)?;
         fs::create_dir_all(&path).map_err(|e| Error::io(path.display(), e))?;
         set_dir_mode(&path, mode);
+        self.made_dir = path;
         Ok(())
     }
 
@@ -194,8 +202,11 @@ impl Writer<'_> {
     ) -> Result<()> {
         self.p.check()?;
         let path = self.target(name)?;
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && parent != self.made_dir
+        {
             fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
+            self.made_dir = parent.to_path_buf();
         }
         let mut opts = OpenOptions::new();
         opts.write(true);
@@ -211,14 +222,20 @@ impl Writer<'_> {
         }
         #[cfg(not(unix))]
         let _ = mode;
-        let f = opts.open(&path).map_err(|e| Error::io(path.display(), e))?;
+        let mut f = opts.open(&path).map_err(|e| Error::io(path.display(), e))?;
         self.p.set_item(name);
-        // BufWriter lets io::copy read straight into a 1 MiB buffer instead of 8 KiB chunks.
-        let mut out = BufWriter::with_capacity(WRITE_BUF, f);
-        io::copy(r, &mut out).map_err(|e| Error::io(name, e))?;
-        let f = out
-            .into_inner()
-            .map_err(|e| Error::io(path.display(), e.into_error()))?;
+        // Reused buffer: a fresh 1 MiB buffer per entry made extraction CPU-bound on
+        // trees of small files.
+        loop {
+            let n = match r.read(&mut self.buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(Error::io(name, e)),
+            };
+            f.write_all(&self.buf[..n])
+                .map_err(|e| Error::io(path.display(), e))?;
+        }
         if let Some(t) = mtime {
             let _ = f.set_modified(t); // best effort, like tar's `m` flag
         }
@@ -275,7 +292,9 @@ pub(crate) fn open_stream(src: &Path, codec: Codec, p: &Arc<Progress>) -> Result
 /// Multi-threaded xz decoding, only for files with several blocks: the parallel reader
 /// holds whole blocks in memory, so a single-block file would be read entirely into RAM.
 fn xz_parallel(src: &Path, p: &Arc<Progress>) -> Result<Option<Box<dyn Read>>> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    // Each worker holds a whole block (24 MiB for `xz -T0` output) plus its output, so
+    // cap the workers: 8 already decodes faster than disks write, at ~1/4 the memory.
+    let threads = crate::codec::threads().min(8);
     if threads < 2 {
         return Ok(None);
     }
@@ -368,6 +387,11 @@ fn dos_time(d: zip::DateTime) -> Option<SystemTime> {
 fn sevenz_entries(r: CountingReader<File>, password: Option<&str>, w: &mut Writer) -> Result<()> {
     let pw = password.map_or_else(sevenz_rust2::Password::empty, Into::into);
     let mut ar = sevenz_rust2::ArchiveReader::new(r, pw).map_err(sevenz_err)?;
+    // ponytail: each LZMA2 worker holds ~3 decoded chunks (64 MiB each in our own 7z
+    // output). Measured on a 1.5 GB tree: 8 threads 1.75 s / 1.9 GB RSS, 4 threads
+    // 2.1 s / 1.0 GB, 1 thread 5.7 s / 37 MB. 4 is the knee; make it memory-aware if
+    // small machines need less.
+    ar.set_thread_count(crate::codec::threads().min(4));
     let mut failure = None;
     let walked = ar.for_each_entries(|e, data| {
         let mode = (e.has_windows_attributes && e.windows_attributes & 0x8000 != 0)

@@ -371,7 +371,25 @@ fn write_7z(
     w.set_content_methods(vec![
         Lzma2Options::from_level_mt(lvl, threads(), 64 << 20).into(),
     ]);
+    // Solid blocks: one LZMA2 stream over many files. Pushing files one by one
+    // restarts the encoder per entry, which on a tree of small files is ~100x slower.
+    const MAX_BLOCK: u64 = 4 << 30;
     let mut links = 0u64;
+    let mut block: Vec<ArchiveEntry> = Vec::new();
+    let mut readers: Vec<sevenz_rust2::SourceReader<LazyFile>> = Vec::new();
+    let mut block_size = 0u64;
+    let push_block = |w: &mut ArchiveWriter<_>,
+                      block: &mut Vec<ArchiveEntry>,
+                      readers: &mut Vec<_>,
+                      size: &mut u64|
+     -> Result<()> {
+        if !block.is_empty() {
+            w.push_archive_entries(std::mem::take(block), std::mem::take(readers))
+                .map_err(sz_err)?;
+            *size = 0;
+        }
+        Ok(())
+    };
     for e in entries {
         p.check()?;
         match &e.kind {
@@ -384,18 +402,26 @@ fn write_7z(
             }
             // ponytail: 7z links are skipped; store them as S_IFLNK entries if anyone needs them.
             Kind::Link(_) => links += 1,
-            Kind::File(_) => {
-                p.set_item(&e.name);
-                let f = File::open(&e.abs).map_err(|err| Error::io(e.abs.display(), err))?;
-                w.push_archive_entry(
-                    ArchiveEntry::from_path(&e.abs, e.name.clone()),
-                    Some(CountingReader::new(f, p.clone())),
-                )
-                .map_err(sz_err)?;
-                p.entries.fetch_add(1, Ordering::Relaxed);
+            Kind::File(len) => {
+                if block_size + len > MAX_BLOCK {
+                    push_block(&mut w, &mut block, &mut readers, &mut block_size)?;
+                }
+                block_size += len;
+                block.push(ArchiveEntry::from_path(&e.abs, e.name.clone()));
+                readers.push(
+                    LazyFile {
+                        path: e.abs.clone(),
+                        name: e.name.clone(),
+                        file: None,
+                        done: false,
+                        p: p.clone(),
+                    }
+                    .into(),
+                );
             }
         }
     }
+    push_block(&mut w, &mut block, &mut readers, &mut block_size)?;
     if links > 0 {
         p.warn(format!(
             "skipped {links} symbolic link(s): 7z output stores files and folders only"
@@ -403,6 +429,39 @@ fn write_7z(
     }
     let out = w.finish().map_err(|e| Error::io("7z", e))?;
     flush(out).map_err(|e| Error::io("7z", e))
+}
+
+/// Opens its file on first read and closes it at EOF, so a solid block over 100k files
+/// never holds 100k descriptors. Counts bytes for progress and honours cancel.
+struct LazyFile {
+    path: PathBuf,
+    name: String,
+    file: Option<File>,
+    done: bool,
+    p: Arc<Progress>,
+}
+
+impl io::Read for LazyFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.done {
+            return Ok(0);
+        }
+        if self.p.is_cancelled() {
+            return Err(crate::cancelled_error());
+        }
+        if self.file.is_none() {
+            self.p.set_item(&self.name);
+            self.file = Some(File::open(&self.path)?);
+        }
+        let n = self.file.as_mut().map_or(Ok(0), |f| f.read(buf))?;
+        if n == 0 {
+            self.done = true;
+            self.file = None;
+            self.p.entries.fetch_add(1, Ordering::Relaxed);
+        }
+        self.p.add(n as u64);
+        Ok(n)
+    }
 }
 
 /// SystemTime → zip's DOS date/time (UTC; DOS covers 1980–2107).
