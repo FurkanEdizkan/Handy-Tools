@@ -34,6 +34,8 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: shellcheck install.sh
+        run: shellcheck install.sh
 
   test:
     name: Test (${{ matrix.os }})
