@@ -252,13 +252,13 @@ fn set_dir_mode(path: &Path, mode: Option<u32>) {
     let _ = (path, mode);
 }
 
-fn counted(src: &Path, p: &Arc<Progress>) -> Result<CountingReader<File>> {
+pub(crate) fn counted(src: &Path, p: &Arc<Progress>) -> Result<CountingReader<File>> {
     let f = File::open(src).map_err(|e| Error::io(src.display(), e))?;
     Ok(CountingReader::new(f, p.clone()))
 }
 
 /// Decoded stream of a tarball or bare stream, counting compressed bytes for progress.
-fn open_stream(src: &Path, codec: Codec, p: &Arc<Progress>) -> Result<Box<dyn Read>> {
+pub(crate) fn open_stream(src: &Path, codec: Codec, p: &Arc<Progress>) -> Result<Box<dyn Read>> {
     if codec == Codec::Xz
         && let Some(r) = xz_parallel(src, p)?
     {
@@ -334,7 +334,7 @@ fn zip_entries(r: CountingReader<File>, password: Option<&str>, w: &mut Writer) 
     Ok(())
 }
 
-fn zip_err(e: zip::result::ZipError) -> Error {
+pub(crate) fn zip_err(e: zip::result::ZipError) -> Error {
     use zip::result::ZipError;
     match e {
         ZipError::UnsupportedArchive(m) if m == ZipError::PASSWORD_REQUIRED => {
@@ -396,7 +396,7 @@ fn sevenz_entries(r: CountingReader<File>, password: Option<&str>, w: &mut Write
     walked.map_err(sevenz_err)
 }
 
-fn sevenz_err(e: sevenz_rust2::Error) -> Error {
+pub(crate) fn sevenz_err(e: sevenz_rust2::Error) -> Error {
     use sevenz_rust2::Error as E;
     match e {
         E::PasswordRequired => {
@@ -409,13 +409,13 @@ fn sevenz_err(e: sevenz_rust2::Error) -> Error {
     }
 }
 
-fn is_split_7z(src: &Path) -> bool {
+pub(crate) fn is_split_7z(src: &Path) -> bool {
     !file_name(src).to_ascii_lowercase().ends_with(".7z")
 }
 
 /// `notes.txt.gz` → `notes.txt`; a sniffed stream with no known suffix gets `.out` so it
 /// can't collide with its own source.
-fn stream_output_name(src: &Path) -> String {
+pub(crate) fn stream_output_name(src: &Path) -> String {
     let name = file_name(src);
     let lower = name.to_ascii_lowercase();
     for ext in [".gz", ".bz2", ".xz", ".zst"] {

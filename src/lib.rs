@@ -8,6 +8,7 @@ pub mod compress;
 pub mod external;
 pub mod extract;
 pub mod format;
+pub mod list;
 
 use std::fmt;
 use std::io::{self, Read};
