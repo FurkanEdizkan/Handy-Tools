@@ -30,6 +30,7 @@ usage:
   handy ls <archive>              list entries without extracting
   handy doctor                    show optional tools (unrar, 7z) and how to install them
   handy tui [DIR]                 open the file browser in DIR
+  handy mcp [--allow-roots DIRS]  serve extract/compress/list/doctor over MCP (stdio)
   handy version | help
 
 formats: zip, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, .gz/.bz2/.xz/.zst;
@@ -130,6 +131,7 @@ fn main() -> ExitCode {
         None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
             return tui(PathBuf::from("."));
         }
+        Some("mcp") => return mcp(&args[1..]),
         Some("tui") => {
             let dir = args
                 .get(1)
@@ -169,6 +171,40 @@ fn main() -> ExitCode {
                 }
             }
             ExitCode::from(e.code.exit_code() as u8)
+        }
+    }
+}
+
+/// `handy mcp [--allow-roots DIR[,DIR...]]` — MCP over stdio. Without roots every path
+/// the local user can reach is allowed (it runs as the user's own subprocess).
+fn mcp(args: &[OsString]) -> ExitCode {
+    let mut roots = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let a = a.to_string_lossy();
+        let value = match a.split_once('=') {
+            Some(("--allow-roots", v)) => Some(v.to_string()),
+            None if a == "--allow-roots" => it.next().map(|v| v.to_string_lossy().into_owned()),
+            _ => {
+                eprintln!(
+                    "handy mcp: unknown argument {a:?}\nusage: handy mcp [--allow-roots DIR[,DIR...]]"
+                );
+                return ExitCode::from(1);
+            }
+        };
+        roots.extend(
+            value
+                .unwrap_or_default()
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+        );
+    }
+    match handy::mcp::run(roots) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("handy mcp: {e}");
+            ExitCode::from(2)
         }
     }
 }

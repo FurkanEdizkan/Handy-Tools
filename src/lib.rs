@@ -9,6 +9,7 @@ pub mod external;
 pub mod extract;
 pub mod format;
 pub mod list;
+pub mod mcp;
 pub mod tui;
 
 use std::fmt;
