@@ -4,6 +4,7 @@
 //! counters from another thread; cancelling flips a flag that the next read observes.
 
 pub mod codec;
+pub mod compress;
 pub mod extract;
 pub mod format;
 

@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 bzip2 = "0.6"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+gzp = { version = "2.0", default-features = false, features = ["deflate_rust"] }
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder", "optimization"] }
 sevenz-rust2 = { version = "0.27", features = ["deflate", "zstd"] }
 tar = "0.4"
