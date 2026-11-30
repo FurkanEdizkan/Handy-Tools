@@ -11,7 +11,7 @@ use handy::compress::{self, CompressRequest};
 use handy::external::TOOLS;
 use handy::extract::{self, ExtractRequest};
 use handy::format::{self, Format};
-use handy::{Code, Error, Progress, list};
+use handy::{Code, Error, Progress, hms, human, list};
 use serde_json::{Value, json};
 
 fn version() -> &'static str {
@@ -22,12 +22,14 @@ const USAGE: &str = "\
 handy — extract and compress archives with one command
 
 usage:
+  handy                           open the file browser (TUI) on a terminal
   handy <archive>                 extract next to the archive (never overwrites)
   handy <folder>                  compress into <folder>.tar.zst (Linux), .tar.gz (macOS), .zip (Windows)
   handy x <archive> [-o DIR]      extract (into DIR instead of a fresh folder)
   handy c <path>... [-o FILE]     compress; the format follows FILE's extension
   handy ls <archive>              list entries without extracting
   handy doctor                    show optional tools (unrar, 7z) and how to install them
+  handy tui [DIR]                 open the file browser in DIR
   handy version | help
 
 formats: zip, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, .gz/.bz2/.xz/.zst;
@@ -123,6 +125,17 @@ fn main() -> ExitCode {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let verb = args.first().and_then(|a| a.to_str()).map(str::to_owned);
     let verb = match verb.as_deref() {
+        // Bare `handy` opens the TUI, but only for a person at a terminal: scripts and
+        // agents (no TTY on stdin or stdout) get the help text instead of a hung screen.
+        None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
+            return tui(PathBuf::from("."));
+        }
+        Some("tui") => {
+            let dir = args
+                .get(1)
+                .map_or_else(|| PathBuf::from("."), PathBuf::from);
+            return tui(dir);
+        }
         None | Some("help" | "-h" | "--help") => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -156,6 +169,16 @@ fn main() -> ExitCode {
                 }
             }
             ExitCode::from(e.code.exit_code() as u8)
+        }
+    }
+}
+
+fn tui(dir: PathBuf) -> ExitCode {
+    match handy::tui::run(dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("handy: error: {e}");
+            ExitCode::from(2)
         }
     }
 }
@@ -461,31 +484,6 @@ fn warn_all(o: &Opts, p: &Progress) {
 
 fn error_json(e: &Error) -> Value {
     json!({ "code": e.code.as_str(), "message": e.message, "detail": e.detail })
-}
-
-fn human(n: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = n as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
-    }
-}
-
-fn hms(s: u64) -> String {
-    if s >= 3600 {
-        format!("{}h{:02}m", s / 3600, s % 3600 / 60)
-    } else if s >= 60 {
-        format!("{}m{:02}s", s / 60, s % 60)
-    } else {
-        format!("{s}s")
-    }
 }
 
 fn shell_quote(p: &Path) -> String {
