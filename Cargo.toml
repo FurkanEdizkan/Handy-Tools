@@ -1,0 +1,17 @@
+[package]
+name = "handy"
+# Release builds get the calver tag through HANDY_VERSION (see src/main.rs); this is the local-build placeholder.
+version = "0.0.0-dev"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT"
+description = "Extract and compress archives with one command"
+repository = "https://github.com/FurkanEdizkan/Handy-Tools"
+publish = false
+
+[dependencies]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

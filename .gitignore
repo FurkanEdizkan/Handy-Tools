@@ -50,3 +50,6 @@ web/node_modules/
 # web/placeholder.html (sibling of dist/) and is embedded separately.
 web/dist/*
 !web/dist/.gitkeep
+
+# Rust
+/target/
