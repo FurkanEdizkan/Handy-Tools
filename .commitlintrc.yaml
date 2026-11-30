@@ -19,14 +19,12 @@ rules:
   scope-enum:
     - 1
     - always
-    - - image
-      - archive
-      - pdf
-      - ui
-      - mascot
-      - server
-      - api
-      - config
+    - - engine
+      - cli
+      - tui
+      - mcp
+      - skill
+      - install
       - ci
       - release
       - deps
