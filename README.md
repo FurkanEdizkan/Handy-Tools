@@ -4,12 +4,10 @@
 
 # Handy Tools
 
-**A local-first toolbox for everyday file work**
-*Convert images · Slice PDFs · Crack open weird archives*
+**One command to extract and compress archives — fast, on any format**
+*`handy file.tar.xz` · `handy my-folder` · done*
 
 [![CI](https://github.com/FurkanEdizkan/Handy-Tools/actions/workflows/ci.yml/badge.svg)](https://github.com/FurkanEdizkan/Handy-Tools/actions/workflows/ci.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/FurkanEdizkan/Handy-Tools)](https://goreportcard.com/report/github.com/FurkanEdizkan/Handy-Tools)
-[![Go Reference](https://pkg.go.dev/badge/github.com/furkandedizkan/handy-tools.svg)](https://pkg.go.dev/github.com/furkandedizkan/handy-tools)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Conventional Commits](https://img.shields.io/badge/conventional%20commits-1.0.0-orange.svg)](https://www.conventionalcommits.org/en/v1.0.0/)
 
@@ -23,124 +21,99 @@ Hope it will be helpful for someone, open for any feedback or fix.
 
 ---
 
-Handy Tools is the small toolbox you reach for when a file is in the wrong
-format, an archive won't open, or a PDF needs cutting up. The web UI runs
-on your own machine, so **your files never leave it**. Same toolbox is
-also a CLI, a local web service, and an MCP server for AI assistants —
-pick whichever surface fits the moment.
+`handy` is a single binary that opens and creates archives without you
+remembering `tar -xJf` vs `unzip -d` vs `7z x -o`. It works out the format
+itself, never overwrites anything by default, and never leaves a
+half-written archive behind. People use it from the terminal or its
+built-in file browser; AI agents use it through its MCP server or the
+bundled skill.
 
-## What it can do
+```sh
+handy photos.tar.zst        # extract next to the archive → photos/
+handy photos                # compress the folder → photos.tar.zst
+handy x big.7z -o ~/data    # extract into a specific folder
+handy c a.txt b/ -o out.zip # pack several things; the extension picks the format
+handy ls release.tar.xz     # look inside without extracting
+handy                       # file browser: arrows, Enter extracts, space + c compresses
+```
 
-- **Images** — Convert between PNG, JPEG, GIF, BMP, TIFF, and (with
-  ImageMagick) WebP / HEIC. Resize, strip metadata, batch a whole
-  folder.
-- **Archives** — Pack and extract zip, tar, gz, bz2, zst pure-Go;
-  multi-part RAR and 7z when the matching binary is installed.
-- **PDFs** — Merge, split, extract text, render pages to images.
-- **Integrity** — Hash files (MD5 / SHA-256 / BLAKE3), verify a
-  sha256sum manifest, diff two directory trees.
-- **Rename** — Regex-based batch rename with a dry-run preview before
-  anything moves.
-- **Diagnostics** — One `handy doctor` call tells you which optional
-  system tools are present and what each one unlocks.
+## Formats
 
-Full command reference: [docs/CLI.md](docs/CLI.md). Architecture
-overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+| | extract | compress |
+| --- | --- | --- |
+| zip (Deflate, Deflate64, AES/ZipCrypto) | ✓ | ✓ |
+| 7z (LZMA2, AES) | ✓ | ✓ |
+| tar, tar.gz/tgz, tar.bz2, tar.xz, tar.zst | ✓ | ✓ |
+| single-file .gz, .bz2, .xz, .zst | ✓ | ✓ |
+| rar, split .7z.001 sets | ✓ via `unrar` / `7z` | — |
 
-## Your files stay on your machine
+Everything except RAR and split 7z is built in (pure Rust, plus the C
+zstd library). `handy doctor` shows whether `unrar`/`7z` are installed and
+how to get them.
 
-- The web UI is served by a process you run locally — it binds to a
-  port on your own host, no SaaS, no account.
-- The `htoolsd` service refuses to start without an explicit
-  `--allow-roots` list, and every path argument is validated against
-  that list before any tool runs.
-- The binaries make **no outbound network calls** at runtime. No
-  telemetry, no update pings.
-- The MCP server runs as a subprocess of your AI client (Claude Code,
-  Cursor, Claude Desktop), so the chatbot calls the same sandbox the
-  service does.
+With no `-o`, `handy c` picks what your OS opens natively: `.tar.zst` on
+Linux, `.tar.gz` on macOS, `.zip` on Windows (a single file becomes a
+bare `.zst`/`.gz` stream).
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
-[internal/server/server.go](internal/server/server.go) for the exact
-path-safety contract.
+## Fast on big archives
 
-## Get it running
+- gzip, xz, zstd and 7z compress on every core; multi-block `.xz` files
+  (what `xz -T0` and most downloads produce) also decompress in parallel.
+- Everything streams with large buffers, so a 50 GB archive needs no
+  more memory than a 50 MB one.
+- A progress line shows percent, speed and ETA; Ctrl-C stops cleanly.
+
+Measured numbers against the system tools: [docs/benchmarks/](docs/benchmarks/).
+
+## Safe by default
+
+- **Extract** goes into a fresh folder next to the archive (`photos/`,
+  then `photos-1/` …); an archive with one top-level folder isn't nested
+  twice. It is staged in a hidden temp dir and only moved into place
+  when it succeeds.
+- **Compress** writes a hidden `.partial` file and renames it on success,
+  so a failed or cancelled run leaves nothing behind.
+- Entries with absolute paths or `..` abort the extraction; symlinks and
+  device files inside archives are skipped with a warning.
+- No network calls, no telemetry, no config files.
+
+## Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/FurkanEdizkan/Handy-Tools/main/install.sh | sh
-handy                # opens the desktop app
 ```
 
-That's it. Tarball-only / manual / Windows-via-WSL paths and the full
-installer flag list live in [docs/INSTALL.md](docs/INSTALL.md).
+Linux and macOS (x86_64 and arm64). On **Windows**, download the `.zip`
+from the [latest release](https://github.com/FurkanEdizkan/Handy-Tools/releases)
+and put `handy.exe` on your PATH. From source: `cargo install --path . --locked`.
+Details: [docs/INSTALL.md](docs/INSTALL.md).
 
-## Four ways to use it
+## For AI agents
 
-Whichever surface you pick, you're calling the same Go core
-underneath — behavior and error codes are identical across them.
+- **Skill:** the installer copies [skills/handy/SKILL.md](skills/handy/SKILL.md)
+  to `~/.claude/skills/handy/` when Claude is set up; agents then call
+  `handy x|c|ls … --json` and read one JSON result object.
+- **MCP:** `claude mcp add -s user handy-tools -- "$(command -v handy)" mcp`
+  exposes `archive_extract`, `archive_compress`, `archive_list` and `doctor`.
 
-- **Desktop app.** Bare `handy` launches the Wails GUI (linux/amd64)
-  with file dialogs, drag-and-drop, and live previews.
-- **CLI.** `handy convert in.png --format jpeg --out out.jpg` (also
-  reachable as `htools convert ...`). Subcommand dispatch, `--quiet`
-  and `--json` for scripts. See [docs/CLI.md](docs/CLI.md).
-- **Local service + web UI.** `handy serve --listen :7777 --allow-roots
-  /srv/uploads` runs the gRPC + HTTP/SSE server with the embedded Svelte
-  web UI. Reachable in a browser at `http://localhost:7777`.
-- **AI assistants (MCP).** `handy mcp` runs the Model Context Protocol
-  server on stdio. Wire it into Claude Code / Cursor / Claude Desktop
-  with a small `.mcp.json` and your chatbot can drive every tool —
-  [AGENTS.md](AGENTS.md) has a copy-paste example.
-
-## For AI assistants
-
-Handy Tools ships a Model Context Protocol server. Wire `htools-mcp`
-(or `handy mcp`) into your client and the chatbot gets sixteen tools:
-image / archive / PDF / hash / rename / diff-tree / doctor.
-
-The chatbot's reference is **[AGENTS.md](AGENTS.md)** — a single read
-covering the local-first contract, every tool's input schema, the
-error codes, and behavioral guidance. Point your assistant there at
-the start of a session.
+See [AGENTS.md](AGENTS.md) for the result format and error codes.
 
 ## Status
 
-Pre-1.0, on calver pre-releases (`v{YYYY}.{M}.{D}-beta.{N}`). The CLI,
-the `htoolsd` server, the embedded web UI, the MCP server, and the Wails
-desktop app all run real image / archive / PDF jobs through a shared
-`internal/queue/`. See [Project #14] for live status and
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#roadmap) for the
-longer-horizon roadmap.
+Pre-1.0, on calver pre-releases (`v{YYYY}.{M}.{D}-beta.{N}`). The Go
+"Handy Tools" suite (image/PDF tools, desktop app, web UI) was retired in
+favour of this archive-only tool; its history is in git.
 
-[Project #14]: https://github.com/users/FurkanEdizkan/projects/14
+## More
 
-## Where to go next
+- [docs/CLI.md](docs/CLI.md) — every command, flag, and the JSON output
+- [docs/INSTALL.md](docs/INSTALL.md) — installer flags, Windows, building from source
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the crate is laid out
+- [docs/FAILURE_HANDLING.md](docs/FAILURE_HANDLING.md) — error codes, cleanup, cancellation
+- [docs/RELEASES.md](docs/RELEASES.md) — calver and the release pipeline
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/PR_GUIDELINES.md](docs/PR_GUIDELINES.md)
 
-- **[docs/INSTALL.md](docs/INSTALL.md)** — installer flags, manual
-  install, optional system deps, build from source.
-- **[docs/CLI.md](docs/CLI.md)** — every subcommand and flag.
-- **[docs/CONFIG.md](docs/CONFIG.md)** — the YAML config file, paths,
-  and defaults.
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — the layered design
-  and how the four surfaces share one core.
-- **[docs/FAILURE_HANDLING.md](docs/FAILURE_HANDLING.md)** — what
-  happens when one file in a batch can't be processed: error codes,
-  the structured `failures` field, preflight `--strict`, and opt-in
-  rollback.
-- **[AGENTS.md](AGENTS.md)** — the MCP / chatbot guide.
-- **[docs/RELEASES.md](docs/RELEASES.md)** — calver scheme and the
-  automated release pipeline.
-- **[CONTRIBUTING.md](CONTRIBUTING.md)** and
-  **[docs/PR_GUIDELINES.md](docs/PR_GUIDELINES.md)** — branch flow,
-  Conventional Commits, the `test` → `main` promotion.
-
-## Acknowledgements
-
-Handy Tools binds several third-party libraries directly — pdfcpu for
-PDF operations, klauspost/compress and dsnet/compress for archives,
-`golang.org/x/image`, Wails for the desktop shell, gRPC, and
-Svelte/Tailwind for the web UI. Every one is credited with its
-copyright and license in [NOTICE](NOTICE).
+Third-party libraries and their licenses are credited in [NOTICE](NOTICE).
 
 ## License
 

@@ -11,23 +11,27 @@ Be kind. Assume good faith.
 
 ## Prerequisites
 
-- Go 1.22+
-- `make`
-- `buf` (for protobuf) — see [installation](https://buf.build/docs/installation)
-- `golangci-lint` — see [installation](https://golangci-lint.run/welcome/install/)
-- Optional system tools to exercise all features locally: `unrar`, `7z`,
-  `poppler-utils`, `imagemagick` (see the table in [README.md](README.md)).
+- [rustup](https://rustup.rs) — the pinned toolchain in `rust-toolchain.toml`
+  installs itself on the first `cargo` command.
+- A C compiler (for the bundled zstd).
+- Optional, to exercise every test locally: `7z` (split 7z) and `unrar`.
 
 ## Getting started
 
 ```sh
-git clone https://github.com/furkandedizkan/handy-tools.git
-cd handy-tools
+git clone https://github.com/FurkanEdizkan/Handy-Tools.git
+cd Handy-Tools
 git checkout test          # always branch off test, never main
 git switch -c feat/my-thing
-make proto                 # generates Go bindings under gen/ from api/proto
-make build
-make test
+cargo test
+cargo run -- help
+```
+
+Before pushing:
+
+```sh
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo deny check           # licenses/advisories, if you added a dependency (cargo install cargo-deny)
 ```
 
 ## Branching model
@@ -55,7 +59,7 @@ contributors  ->  feature/*  ->  PR into test  ->  CI green  ->  merged into tes
 1. Create a topic branch off `test`. Use prefixes: `feat/`, `fix/`,
    `docs/`, `refactor/`, `chore/`, `ci/`, `test/`.
 2. Make your changes. Add or update tests.
-3. Ensure `make lint test` passes locally.
+3. Ensure fmt, clippy and `cargo test` pass locally.
 4. Push and open a PR **into `test`**. Fill out the PR template.
 5. Address review feedback. CI must be green before merge.
 6. Maintainers merge with a merge commit (not squash). Your PR title becomes
@@ -82,61 +86,43 @@ Format:
 Allowed `type`s: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
 `build`, `ci`, `chore`, `revert`.
 
-Common scopes: `image`, `archive`, `pdf`, `ui`, `server`, `api`, `config`,
-`mascot`, `ci`, `release`.
+Common scopes: `engine`, `cli`, `tui`, `mcp`, `skill`, `install`, `ci`,
+`release`, `deps`, `docs`.
 
 Examples:
 
-- `feat(archive): detect multi-part RAR volumes`
-- `fix(ui): home page crashes on empty recent files list`
+- `feat(engine): detect multi-part RAR volumes`
+- `fix(tui): don't crash in an empty directory`
 - `docs: clarify system dependency table`
 
 Breaking changes use `!` and a `BREAKING CHANGE:` footer:
 
 ```text
-feat(api)!: rename ExtractRequest.path to ExtractRequest.source
+feat(mcp)!: rename archive_extract's `path` argument to `source`
 
-BREAKING CHANGE: clients must update field name.
+BREAKING CHANGE: MCP clients must send `source`.
 ```
 
 ## Testing
 
-- Unit tests live next to the code (`foo_test.go`).
-- Tool packages must include small fixture files under `testdata/`. Keep them
-  tiny — a 4-pixel PNG, a 3-byte text file in a zip, etc.
-- Use real fixtures, not mocks, when verifying file format behavior.
+- Unit tests sit next to the code (`#[cfg(test)] mod tests`); integration
+  tests live in `tests/` and share fixture builders in `tests/common/`.
+- Build archives at runtime (tar/zip/7z writers in the test helpers) instead
+  of committing binary fixtures.
+- Tests that need `7z` or `unrar` skip themselves when the tool is missing.
 
-## Adding a new tool
+## Adding a format
 
-1. Add the proto in `api/proto/v1/<tool>.proto`. Run `make proto`.
-2. Implement `internal/tools/<tool>/` with a clean Go API mirroring the proto.
-3. Wire it into `internal/server/` as a thin adapter.
-4. Wire it into the TUI: append the new entry to `defaultTools` in
-   [internal/ui/home.go](internal/ui/home.go) (id, glyph, label, desc, mode),
-   add a per-tool speech bubble line in `speechFor`, and extend
-   [internal/ui/toolpage.go](internal/ui/toolpage.go) to handle the new mode
-   (sample files, options block, summary line). The tool page is the only
-   UI file you need to touch — the queue, state block, and mascot all
-   already pick up the new tool automatically.
-5. Document required system binaries (if any) in the README table and in
-   `htools doctor`.
-6. Re-generate the README's TUI previews with `go run ./cmd/snapshot` if
-   the home menu changed.
-
-## TUI layout, at a glance
-
-The TUI is a two-pane layout (see [internal/ui/router.go](internal/ui/router.go)):
-
-- **Left column (fixed)**: mascot card → state block (current task + progress)
-  → queue panel with expandable per-job stderr logs.
-- **Right column**: either the **Home** tool menu or a **Tool detail page**
-  (input dropzone, file list with per-file format override, output
-  destination radio, options grid, run button).
-
-Tool logic stays in `internal/tools/<x>/`. The router just translates
-keystrokes into messages (`OpenTool`, `GoHome`, `RunJob`) and lets each page
-re-render — there is no tool logic in `internal/ui/`.
+1. Detection and naming in `src/format.rs` (extension, magic bytes).
+2. A stream codec goes in `src/codec.rs` (decoder + `Encoder` variant);
+   an archive container gets its own entry loop in `src/extract.rs`,
+   `src/compress.rs` and `src/list.rs`, going through `local_path()` and
+   the `Writer` for every entry.
+3. Round-trip tests in `tests/extract.rs` / `tests/compress.rs`, plus an
+   interop check against the reference tool.
+4. Update the format tables in README.md, docs/CLI.md, AGENTS.md and the skill.
+5. New dependency? Credit it in NOTICE and make sure `cargo deny check` passes.
 
 ## Reporting bugs / requesting features
 
-Use the GitHub issue templates. Include OS, Go version, and reproduction steps.
+Use the GitHub issue templates. Include your OS, `handy version`, and reproduction steps.
