@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::{NamedTempFile, TempPath};
 
-use crate::codec::{Encoder, threads};
+use crate::codec::{Encoder, lzma_mt};
 use crate::format::{self, Format};
 use crate::split::{self, SplitWriter};
 use crate::{Code, CountingReader, Error, Progress, Result};
@@ -489,10 +489,10 @@ fn write_7z(
     let sz_err = |e: sevenz_rust2::Error| Error::new(Code::IoError, format!("7z: {e}"));
     let mut w = ArchiveWriter::new(out).map_err(sz_err)?;
     let lvl = level.unwrap_or(6);
-    // Independent 64 MiB chunks let LZMA2 use every core at a small ratio cost.
-    w.set_content_methods(vec![
-        Lzma2Options::from_level_mt(lvl, threads(), 64 << 20).into(),
-    ]);
+    // Independent chunks let LZMA2 use the cores at a small ratio cost; lzma_mt caps
+    // the threads so the encoders fit the memory budget.
+    let (n, block) = lzma_mt(lvl);
+    w.set_content_methods(vec![Lzma2Options::from_level_mt(lvl, n, block).into()]);
     // Solid blocks: one LZMA2 stream over many files. Pushing files one by one
     // restarts the encoder per entry, which on a tree of small files is ~100x slower.
     const MAX_BLOCK: u64 = 4 << 30;
