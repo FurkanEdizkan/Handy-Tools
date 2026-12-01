@@ -23,7 +23,7 @@ keeps the cadence honest about the project's pre-alpha status.
 ## End-to-end flow
 
 1. Push a commit to `main`.
-2. CI runs (lint, tests, fuzz, build).
+2. CI runs (fmt/clippy, tests on Linux/macOS/Windows, cargo-deny, cross-build).
 3. On CI success,
    [`.github/workflows/auto-tag.yml`](../.github/workflows/auto-tag.yml)
    fires via `workflow_run`, computes the next calver tag, and pushes
@@ -32,18 +32,22 @@ keeps the cadence honest about the project's pre-alpha status.
    directly via `workflow_call` (a tag-push trigger wouldn't fire
    downstream workflows because the tag was pushed with
    `GITHUB_TOKEN`).
-4. GoReleaser builds linux/darwin × amd64/arm64 archives, computes
+4. GoReleaser (Rust builder + cargo-zigbuild) cross-compiles `handy` for
+   linux/darwin/windows × amd64/arm64, packs `.tar.gz` archives (`.zip` on
+   Windows) with LICENSE, NOTICE, README and the agent skill, computes
    `checksums.txt`, and publishes the GitHub release.
 5. The `release: published` event triggers
    [`.github/workflows/verify-install.yml`](../.github/workflows/verify-install.yml),
    which runs `install.sh` against the new release on Ubuntu
-   22.04/24.04 and macOS 14 and asserts `htools --version` matches.
+   22.04/24.04 and macOS 14, asserts `handy --version` matches, checks the
+   agent skill landed, and round-trips a folder through `handy`.
    This catches installer/release-format drift before users do.
 
 ## Release-note grouping
 
 Release notes use GoReleaser's commit-message grouping:
 
+- `type!:` (breaking) → **Breaking changes**
 - `feat:` → **Changes**
 - `fix:`  → **Fixes**
 - everything else under **Other**
@@ -51,16 +55,12 @@ Release notes use GoReleaser's commit-message grouping:
 `docs/test/chore/ci:` commits are filtered out. The release title is
 `Handy Tools {version}`.
 
-## `version.txt`
+## Local builds
 
-[internal/buildinfo/version.txt](../internal/buildinfo/version.txt)
-(`0.0.0-dev`) is a placeholder used by local builds only. Release
-binaries get the real calver version baked in via `-ldflags -X
-buildinfo.Version=…` from
-[.goreleaser.yaml](../.goreleaser.yaml).
-`TestEmbeddedVersionIsSemver` in
-`internal/buildinfo/buildinfo_test.go` validates that `version.txt`
-parses as semver — `0.0.0-dev` is valid, so the gate stays green.
+`Cargo.toml` carries the placeholder version `0.0.0-dev`, so `cargo run -- version`
+prints `handy 0.0.0-dev`. Release builds get the calver version through the
+`HANDY_VERSION` environment variable set in [.goreleaser.yaml](../.goreleaser.yaml);
+`src/main.rs` reads it with `option_env!`, so no build script is involved.
 
 ## Installer gotcha
 

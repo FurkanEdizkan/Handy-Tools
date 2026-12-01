@@ -1,159 +1,68 @@
 # Failure handling
 
-How Handy Tools behaves when a multi-file operation can't process every
-file — and how the API surfaces "which file failed, and why."
-
-## The contract in one paragraph
-
-Every multi-file tool (hash, rename, image batch convert, strip-meta) is
-**partial-success-by-default**: a per-file error doesn't abort the batch.
-The streaming progress channel emits one `SeverityError` event per failed
-file with a classified code on its `Err`, and the terminal event sets
-`Progress.Failures []tools.Failure` to a structured list of every failure.
-Archive pack is single-archive and atomic: it writes to `<output>.partial`
-and renames on success; on any failure the `.partial` file is removed.
+handy's promise: **a failed or cancelled run leaves nothing behind, and says
+exactly why it failed.**
 
 ## Error codes
 
-Defined in [internal/tools/tools.go](../internal/tools/tools.go). Tools
-classify filesystem errors via `tools.ClassifyFSError(err)` so the codes
-mean the same thing everywhere.
+Every failure is an `Error { code, message, detail }`. Codes are stable —
+scripts and agents key off them.
 
-| Code | When | HTTP | CLI exit |
-|---|---|---|---|
-| `BAD_REQUEST` | Invalid arguments (empty sources, malformed regex). | 400 | 1 |
-| `UNSUPPORTED_INPUT` | Format isn't supported (e.g. RAR creation, unknown image ext). | 415 | 1 |
-| `MISSING_BINARY` | Required system binary not on PATH (`unrar`, `7z`, `pdftoppm`, `magick`). | 503 | 1 |
-| `PERMISSION_DENIED` | EACCES — current process can't read/write the path. | 403 | 2 |
-| `NOT_FOUND` | ENOENT — path doesn't exist. | 404 | 2 |
-| `IO_ERROR` | Anything else (disk error, truncated read, etc.). | 500 | 2 |
-| `ABORTED` | Caller cancellation (Ctrl+C, request timeout). | 499 | 2 |
-| `ROLLBACK_FAILED` | An opt-in rollback step itself failed (best-effort). | n/a (per-Failure code) | n/a |
+| code | exit | typical cause |
+| --- | --- | --- |
+| `UNSUPPORTED_INPUT` | 1 | not an archive; writing RAR |
+| `BAD_REQUEST` | 1 | bad flags, unknown format, missing/wrong password, missing volumes (`detail` lists them), a bare stream asked to hold a folder, a `--split` size under 64K |
+| `MISSING_BINARY` | 1 | `.rar` without `unrar`/`7z`; `detail` has the install command |
+| `NOT_FOUND` | 2 | source path doesn't exist |
+| `PERMISSION_DENIED` | 2 | can't read/write; MCP path outside `--allow-roots` |
+| `IO_ERROR` | 2 | corrupt/truncated archive, disk full, unsafe entry path, external tool failed (`detail` has its stderr) |
+| `ABORTED` | 2 | Ctrl-C, SIGTERM, Esc in the TUI, or an MCP cancel |
 
-**Coalescing.** When every per-file failure in a batch shares the same
-`Code`, the terminal `Err.Code` surfaces that code (via
-`tools.CoalesceFailureCode`) instead of collapsing into `IO_ERROR`. So
-`htools hash /missing-1 /missing-2` exits with `NOT_FOUND` on the wire,
-not `IO_ERROR`.
+Exit code 1 means "fix the request", 2 means "it failed while running".
+With `--json` the CLI prints `{"ok": false, "error": {...}}`; the MCP server
+returns the same object as an `isError` tool result.
 
-## The `Failures` field
+## Nothing half-done
 
-`tools.Progress.Failures` is set **only on the terminal event** (the one
-with `Completed: true`). Each entry is a `tools.Failure { Path, Code,
-Message }`. proto3 omits empty repeated fields, so a fully-successful
-batch costs nothing extra on the wire.
+- **Extract (default mode)** stages everything in a hidden
+  `.<archive>.handy-partial-*` directory next to the archive and moves the
+  result into place only after the last entry is written. Any error or
+  cancel deletes the staging directory.
+- **Extract with `-o DIR`** writes straight into DIR, so an error can leave
+  the entries written so far. Existing files are never replaced without
+  `--overwrite`.
+- **Compress** writes `.<output>.<random>.partial` in the output directory,
+  fsyncs it, and renames it into place on success; on failure the temp file
+  is deleted. The final name never overwrites unless `--overwrite`.
+- A `SIGKILL` (or power loss) can't run cleanup; it may leave a hidden
+  `.handy-partial-*` directory or `.partial` file. They are safe to delete.
 
-The same shape crosses every transport:
+## Cancellation
 
-| Transport | Field |
-|---|---|
-| Go in-process | `tools.Progress.Failures []tools.Failure` |
-| gRPC / proto | `handytools.v1.Progress.failures` (repeated `Failure { path, code, message }`) |
-| HTTP SSE | `progressEvent.failures` (`[{path, code, message}]`) on the terminal `data:` frame |
-| MCP `tools/call` result | `structuredContent.failures` (same shape) |
-| `htools` CLI `--json` | `progressJSON.failures` on the terminal line |
-| `htools` CLI text mode | One `  <path>: <CODE> <message>` line under the summary |
+Cancel sets a flag the engine checks on every read and between entries. The
+job then unwinds through the same cleanup as an error and reports `ABORTED`.
+The CLI's first Ctrl-C cancels; a second one exits immediately with 130. The
+TUI and MCP wait for the cleanup before reporting.
 
-## Preflight: `Inspect()` + `--strict`
+## Warnings (not failures)
 
-Every multi-file tool exposes `Inspect(req)` (or `InspectCompress` for
-archive pack, `InspectBatch` for image batch). The result carries an
-`Issues []tools.PathIssue` slice populated from `tools.StatInputs(paths)`
-and (where applicable) `tools.CheckOutputDirWritable(dir)`. `Issues` is
-informational — Inspect never refuses to run the tool. The CLI exposes
-`--strict` to abort with exit 2 when any preflight issue is present, and
-`--dry-run` to report issues without acting.
+Some things are skipped on purpose and reported in `warnings`:
 
-MCP exposes preflight via dedicated tools:
+- symlinks and hard links inside archives (handy only extracts files and folders);
+- device, FIFO and socket files, both when extracting and when compressing;
+- symlinks when writing 7z (zip and tar store them as links).
 
-- `archive_pack_inspect`
-- `hash_inspect`
-- `image_batch_inspect`
-- `rename_inspect` (returns `plans` + `issues`)
+## Unsafe archives
 
-HTTP exposes it via `POST /v1/rename/inspect` (response: `{plans,
-issues}`).
+An entry with an absolute path, a `..` component, or (on Windows) a drive
+letter, alternate stream or device name aborts the whole extraction with
+`IO_ERROR: unsafe entry path` — nothing is written outside the destination,
+and in default mode nothing is written at all.
 
-## Opt-in rollback (rename + strip-meta)
+## Tests
 
-`rename --rollback-on-error` and `htools strip-meta --rollback-on-error`
-flip the per-file behaviour from "skip and continue" to "stop and undo."
-A `tools.RollbackStack` accumulates reversible steps as the batch runs;
-on the first failure the stack is replayed in reverse. Each rollback
-step's failure (if any) becomes a `Failure` entry tagged
-`ROLLBACK_FAILED`, but doesn't stop the rest of the rollback.
-
-Strip-meta in-place mode uses a `<source>.handy-bak` sidecar per file.
-On batch success these are removed; on rollback they're renamed back.
-**Hard-kill caveat:** if the process is SIGKILLed mid-batch the `.bak`
-sidecars are left next to processed files. The naming is stable so a
-follow-up sweep can collect them.
-
-Archive pack is always atomic — writes to `<output>.partial` then renames
-on success, removes on failure. No `--rollback` flag because there's
-nothing to opt into.
-
-## How to repro the canonical scenarios
-
-The three situations that drove this design:
-
-### 1. Multi-file batch where one file is unreadable
-
-```sh
-mkdir /tmp/demo
-echo data > /tmp/demo/a.txt
-echo data > /tmp/demo/blocked.txt && chmod 0 /tmp/demo/blocked.txt
-./bin/htools hash /tmp/demo/a.txt /tmp/demo/blocked.txt /tmp/demo/ghost.txt
-# Exit 0 (a.txt succeeded). stderr lists per-file failures with codes;
-# the terminal event's Progress.Failures (visible via --json or MCP/HTTP)
-# enumerates the blocked and missing paths.
-```
-
-### 2. Aborting before a destructive operation when something looks wrong
-
-```sh
-./bin/htools rename --strict --dry-run \
-  --pattern '\.JPG$' --replace '.jpg' /tmp/some/dir
-# Exit 2 if any source can't be stat'd or any destination dir isn't
-# writable. No filesystem changes happen.
-```
-
-### 3. Bulk rename that's all-or-nothing
-
-```sh
-./bin/htools rename --rollback-on-error \
-  --pattern 'IMG_(\d+)\.JPG' --replace 'photo-$1.jpg' /tmp/some/dir
-# On first failure, every rename already done is reversed. The terminal
-# event carries Failures including both the original failure and any
-# ROLLBACK_FAILED entries if a reversal step itself errored.
-```
-
-## Test coverage
-
-These scenarios are exercised by automated tests so the contract can be
-regression-tested.
-
-| Layer | Test |
-|---|---|
-| Tool package — hash | [TestHashRunMixedBatchScenario, TestHashRunUnanimousNotFoundCoalesces](../internal/tools/hash/hash_test.go) |
-| Tool package — rename | [TestRunMixedBatchScenario, TestRunPermissionDeniedPerFile, TestRunRollbackUndoesEarlierRenames](../internal/tools/rename/rename_test.go) |
-| Tool package — image batch | [TestBatchConvertMixedBatchScenario, TestBatchConvertAllFail](../internal/tools/image/image_test.go) |
-| Tool package — strip-meta | [TestRunMixedBatchScenario, TestRunInPlaceRollbackRestoresOriginal, TestRunNonInPlaceRollbackDeletesWrittenOutputs](../internal/tools/stripmeta/stripmeta_test.go) |
-| Tool package — archive pack | [TestCompressMixedSourceScenario, TestCompressNoPartialOnSuccess, TestCompressRemovesPartialOnFailure](../internal/tools/archive/compress_test.go) |
-| Shared helpers | [TestStatInputs, TestCheckOutputDirWritable, TestClassifyFSError, TestCoalesceFailureCode](../internal/tools/tools_test.go), [TestRollbackStackReplaysInReverse](../internal/tools/rollback_test.go) |
-| HTTP wire | [TestHashRunFailuresCrossTheWire, TestHashRunFailuresOmittedWhenAllSucceed](../internal/api/http/handlers_failures_test.go) |
-| HTTP error codes | [TestStatusForCode](../internal/api/http/errors_test.go) |
-| MCP wire | [TestE2E_HashFailuresInRunResult, TestE2E_RenameInspectIssuesPresent](../cmd/htools-mcp/e2e_test.go) |
-
-Run the full suite with:
-
-```sh
-make test
-```
-
-Run just the scenario tests with:
-
-```sh
-go test ./internal/tools/... ./internal/api/http/... ./cmd/htools-mcp/... \
-  -run 'MixedBatch|MixedSource|Failures|Rollback|Coalesce|Issues|Permission|NotFound'
-```
+`tests/extract.rs`, `tests/compress.rs`, `tests/external.rs` and
+`tests/missing_binary.rs` cover truncated archives, traversal names, skipped
+links, cancel-without-leftovers, wrong passwords, missing volumes and missing
+tools; `tests/cli.rs` and `tests/mcp.rs` check the codes and JSON shapes end
+to end.

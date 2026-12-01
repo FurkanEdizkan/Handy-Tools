@@ -1,18 +1,11 @@
 name: CI
 
-# Linux-only CI for the pre-1.0 phase: lint, tests, a 20s fuzz pass, and a
-# build assembly check on every push/PR to `main` and `test`.
-#
-# The earlier multi-OS "compat tier" (ubuntu × macos matrix + a Windows
-# compile check + COMPATIBILITY.md generation) was removed while the project
-# is small; restoring an OS matrix is tracked for ~v1.0.0 (issue #29).
-# Release-time OS coverage still exists via verify-install.yml.
-#
-# This workflow runs on every push/PR with no path filter — required status
-# checks must report on docs-only PRs too, or those PRs can't merge (#93).
+# Lint, test on Linux/macOS/Windows, and license/advisory checks on every
+# push/PR to `main` and `test`. No path filter: required status checks must
+# report on docs-only PRs too, or those PRs can't merge.
 #
 # Downstream workflows (auto-tag.yml, promote-to-main.yml) key off the
-# workflow named "CI" and gate only on its *overall* conclusion.
+# workflow named "CI" and gate only on its overall conclusion.
 
 on:
   push:
@@ -27,197 +20,72 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  lint-go:
-    name: Lint (Go)
+  lint:
+    name: Lint (Rust)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.25"
-          cache: true
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Generate proto bindings
-        run: buf generate
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.12.2
-          args: --timeout=5m
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: shellcheck install.sh
+        run: shellcheck install.sh
 
-  lint-proto:
-    name: Lint (proto)
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      # 7z exercises the split-7z path; windows-latest already ships 7-Zip and
+      # macOS skips those tests.
+      - name: Install 7z (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full
+      - name: cargo test
+        run: cargo test --locked --no-fail-fast
+
+  deny:
+    name: Deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: bufbuild/buf-setup-action@v1
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Lint
-        run: |
-          if [ -d api/proto ]; then
-            buf lint
-          else
-            echo "No proto sources yet, skipping."
-          fi
-
-  test-quick:
-    name: Test + fuzz (fast lane, Linux)
-    needs: [web-build]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.25"
-          cache: true
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install optional system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            p7zip-full unrar-free poppler-utils imagemagick
-      - name: Download web dist artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: web-dist
-          path: web/dist
-        continue-on-error: true
-      - name: Generate proto bindings
-        run: buf generate
-      - name: Tidy check
-        run: |
-          go mod tidy
-          if ! git diff --exit-code -- go.mod go.sum 2>/dev/null; then
-            echo "go.mod / go.sum is not tidy. Run 'go mod tidy' and commit." >&2
-            exit 1
-          fi
-      - name: Test
-        run: go test -race -count=1 ./...
-      - name: Fuzz config YAML decoder (20s)
-        run: go test -run=^$ -fuzz=FuzzDecodeYAML -fuzztime=20s ./internal/config
-
-  web-build:
-    name: Web (Svelte / Vite)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - name: Require web/ scaffold
-        shell: bash
-        run: |
-          # The web/ frontend was scaffolded by issue #66; this job now fails
-          # loudly so genuine bundler/test regressions break CI (#95). If this
-          # assertion ever trips, web/package.json was removed or moved —
-          # that is a real problem, not a reason to skip the job.
-          if [ ! -f web/package.json ]; then
-            echo "::error::web/package.json is missing — the web frontend scaffold is expected to exist." >&2
-            exit 1
-          fi
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Install + build + test
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
-          npm test
-      - name: Upload dist artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: web-dist
-          path: web/dist
-          retention-days: 7
-
-  # ---------------------------------------------------------------------------
-  # ASSEMBLY
-  # ---------------------------------------------------------------------------
+          command: check licenses advisories bans sources
 
   build:
     name: Build
-    needs: [lint-go, test-quick, web-build]
+    # Cross-compiles every release target with the real GoReleaser config so
+    # a link or C-toolchain break shows up on the PR, not at release time.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
         with:
-          go-version: "1.25"
-          cache: true
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Download web dist artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: web-dist
-          path: web/dist
-      - name: Generate proto bindings
-        run: buf generate
-      - name: Build
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust cross targets
         run: |
-          mkdir -p bin
-          go build -ldflags="-s -w" -o bin/htools  ./cmd/htools
-          go build -ldflags="-s -w" -o bin/htoolsd ./cmd/htoolsd
-
-  # The Wails desktop binary (cmd/htools-gui) needs CGO + the webkit2gtk
-  # toolchain, so it builds in its own job rather than forcing those system
-  # deps onto every Go job. cmd/htools-gui is gated behind the `wails` build
-  # tag — without it a stub stands in, keeping the jobs above CGO-free.
-  gui-build:
-    name: Build (desktop / Wails)
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.25"
-          cache: true
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install Wails system deps
+          rustup show active-toolchain
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+            x86_64-apple-darwin aarch64-apple-darwin \
+            x86_64-pc-windows-gnu
+      - name: cargo-zigbuild + zig
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libwebkit2gtk-4.0-dev
-      - name: Generate proto bindings
-        run: buf generate
-      - name: Build htools-gui
-        # `production` is required alongside `wails` — without it Wails builds
-        # a binary that aborts at startup. The runner is ubuntu-22.04
-        # (webkit2gtk-4.0), so no `webkit2_41` tag here.
-        run: go build -tags "wails production" -o /tmp/htools-gui ./cmd/htools-gui
-
-  # Compile-only smoke check for the non-Linux release targets. The full
-  # test suite stays Linux-only (the project targets Linux primarily, #106);
-  # this just catches a build break on darwin/windows cheaply. htools-gui is
-  # excluded — it is CGO + webkit, linux-only (see gui-build above).
-  compat-build:
-    name: Compile check (macOS / Windows)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.24.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - uses: goreleaser/goreleaser-action@v7
         with:
-          go-version: "1.25"
-          cache: true
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Generate proto bindings
-        run: buf generate
-      - name: Cross-compile htools + htoolsd
-        run: |
-          for os in darwin windows; do
-            for arch in amd64 arm64; do
-              echo "== $os/$arch =="
-              GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build ./cmd/htools ./cmd/htoolsd
-            done
-          done
+          version: "~> v2"
+          args: build --snapshot --clean
