@@ -42,10 +42,10 @@ skills/handy/  the agent skill shipped in every release archive
 | --- | --- | --- |
 | gzip | flate2 (zlib-rs), multi-member | gzp, parallel blocks |
 | zstd | libzstd, 2 GiB window | libzstd, multithreaded |
-| xz | lzma-rust2, parallel for multi-block files | lzma-rust2, multithreaded (blocks = 3× dictionary) |
+| xz | lzma-rust2, parallel for multi-block files | lzma-rust2, multithreaded (blocks = 3× dictionary, threads capped by a 4 GiB memory budget) |
 | bzip2 | libbz2-rs-sys (pure Rust), multi-stream | same, single-threaded |
-| zip | zip (Deflate via zlib-rs, Deflate64, bzip2, zstd, AES) | zip, Deflate |
-| 7z | sevenz-rust2 (LZMA/LZMA2/PPMd/BZip2/Deflate/zstd, AES) | sevenz-rust2, multithreaded LZMA2 |
+| zip | zip (Deflate via zlib-rs, Deflate64, bzip2, zstd, AES) | zip, Deflate on every core (batches of entries merged in order; files ≥ 64 MiB stream on one); files that don't shrink are stored |
+| 7z | sevenz-rust2 (LZMA/LZMA2/PPMd/BZip2/Deflate/zstd, AES) | sevenz-rust2, multithreaded LZMA2 (same blocks and memory budget as xz) |
 | split sets (`x.7z.001`, any format) | `Joined` over the parts | `SplitWriter` (`--split`) |
 | rar | system `unrar` / `7z` | — |
 

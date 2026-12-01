@@ -102,8 +102,9 @@ Exit codes: 0 success; 1 the request was wrong (`UNSUPPORTED_INPUT`,
 
 `handy` (or `handy tui DIR`): ↑/↓ or j/k move, Enter opens a folder or
 extracts an archive, ← or Backspace goes up, space marks, `c` compresses the
-marked items (or the selected one) — type a name, Tab cycles the format —
-`r` refreshes, `q` quits. During a job, Esc cancels.
+marked items (or the selected one) — type a name, Tab cycles the format, ↓
+moves to the split size (`2G` cuts the archive into `.001`, `.002`, … parts;
+empty = one file) — `r` refreshes, `q` quits. During a job, Esc cancels.
 
 ## MCP
 
