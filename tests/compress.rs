@@ -193,3 +193,55 @@ fn links_are_stored_and_specials_skipped() {
     assert!(link.header().entry_type().is_symlink());
     assert_eq!(link.link_name().unwrap().unwrap(), Path::new("a.txt"));
 }
+
+#[test]
+fn zip_keeps_order_stores_noise_and_is_reproducible() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("many");
+    // Enough files to keep every worker busy, with folders in between.
+    for i in 0..300 {
+        write(
+            &root,
+            &format!("d{:02}/f{i:03}.txt", i / 10),
+            format!("file {i} ").repeat(50).as_bytes(),
+        );
+    }
+    let blob = noise(2 << 20);
+    write(&root, "photo.jpg", &blob);
+    write(&root, "log.txt", &b"same line again\n".repeat(200_000));
+
+    let first = pack(&[&root], Some(&d.path().join("a.zip"))).unwrap();
+    let second = pack(&[&root], Some(&d.path().join("b.zip"))).unwrap();
+    assert_eq!(first.entries, 302);
+    assert_eq!(
+        fs::read(&first.output).unwrap(),
+        fs::read(&second.output).unwrap()
+    );
+
+    let mut z = zip::ZipArchive::new(fs::File::open(&first.output).unwrap()).unwrap();
+    let names: Vec<String> = (0..z.len())
+        .map(|i| z.by_index_raw(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "walk order is kept");
+    assert_eq!(names.len(), 1 + 30 + 300 + 2, "root, folders, files");
+    let method = |z: &mut zip::ZipArchive<fs::File>, n: &str| z.by_name(n).unwrap().compression();
+    assert_eq!(
+        method(&mut z, "many/photo.jpg"),
+        zip::CompressionMethod::Stored
+    );
+    assert_eq!(
+        method(&mut z, "many/log.txt"),
+        zip::CompressionMethod::Deflated
+    );
+    assert_eq!(
+        method(&mut z, "many/d05/f055.txt"),
+        zip::CompressionMethod::Deflated
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+    unpack_into(&first.output, d.path());
+    assert_eq!(fs::read(root.join("photo.jpg")).unwrap(), blob);
+    assert_eq!(read(root.join("d29/f299.txt")), "file 299 ".repeat(50));
+}

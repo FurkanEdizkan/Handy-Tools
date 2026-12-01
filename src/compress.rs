@@ -2,16 +2,18 @@
 //! output (or one per part with `split`) and renamed into place only on success, so a
 //! failed or cancelled run never leaves a half-written archive.
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::{NamedTempFile, TempPath};
 
-use crate::codec::{Encoder, lzma_mt};
+use crate::codec::{Encoder, lzma_mt, threads};
 use crate::format::{self, Format};
 use crate::split::{self, SplitWriter};
 use crate::{Code, CountingReader, Error, Progress, Result};
@@ -439,44 +441,168 @@ fn write_tar<W: Write>(w: W, entries: &[Entry], p: &Arc<Progress>) -> Result<W> 
     b.into_inner().map_err(|e| Error::io("tar", e))
 }
 
+/// Files at least this big stream through the zip writer on the calling thread.
+const ZIP_LARGE: u64 = 64 << 20;
+/// A batch of entries for one zip worker closes at this many file bytes or entries.
+const ZIP_BATCH: u64 = 4 << 20;
+const ZIP_BATCH_ENTRIES: usize = 256;
+/// Most source bytes queued for zip workers at once (bounds the memory held).
+const ZIP_INFLIGHT: u64 = 1 << 30;
+/// Files at least this big are probed, and stored if their start doesn't shrink.
+const PROBE: u64 = 1 << 20;
+
+type Batch = Result<Vec<u8>>;
+
+/// Zip in parallel: workers zip runs of consecutive entries into small in-memory zips,
+/// which are merged in order, so the archive matches the walk order.
 fn write_zip(
     out: BufWriter<Out>,
     entries: &[Entry],
     level: Option<u32>,
     p: &Arc<Progress>,
 ) -> Result<BufWriter<Out>> {
-    use zip::write::SimpleFileOptions;
+    let n = threads() as usize;
     let mut z = zip::ZipWriter::new(out);
-    let zip_err =
-        |name: &str, e: zip::result::ZipError| Error::new(Code::IoError, format!("{name}: {e}"));
-    for e in entries {
-        p.check()?;
-        let mut opts = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .compression_level(level.map(i64::from));
-        if let Some(t) = e.meta.modified().ok().and_then(dos_time) {
-            opts = opts.last_modified_time(t);
+    let (jobs, rx) = mpsc::sync_channel::<(&[Entry], mpsc::Sender<Batch>)>(n);
+    let rx = Mutex::new(rx);
+    thread::scope(|s| -> Result<()> {
+        let jobs = jobs; // dropped on return, so the workers stop before the scope joins them
+        for _ in 0..n {
+            s.spawn(|| {
+                loop {
+                    let job = rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                    let Ok((batch, done)) = job else { break };
+                    let _ = done.send(zip_batch(batch, level, p));
+                }
+            });
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            opts = opts.unix_permissions(e.meta.permissions().mode() & 0o777);
-        }
-        match &e.kind {
-            Kind::Dir => z
-                .add_directory(format!("{}/", e.name), opts)
-                .map_err(|err| zip_err(&e.name, err))?,
-            Kind::Link(target) => z
-                .add_symlink(&e.name, target.to_string_lossy(), opts)
-                .map_err(|err| zip_err(&e.name, err))?,
-            Kind::File(len) => {
-                z.start_file(&e.name, opts.large_file(*len >= u64::from(u32::MAX)))
-                    .map_err(|err| zip_err(&e.name, err))?;
-                copy_file(e, &mut z, p)?;
+        let large = |e: &Entry| matches!(e.kind, Kind::File(len) if len >= ZIP_LARGE);
+        let mut queue: VecDeque<(mpsc::Receiver<Batch>, u64)> = VecDeque::new();
+        let mut inflight = 0u64;
+        let mut rest = entries;
+        while let Some(first) = rest.first() {
+            p.check()?;
+            if large(first) {
+                while let Some(b) = queue.pop_front() {
+                    merge(&mut z, b)?;
+                }
+                inflight = 0;
+                // ponytail: one big entry deflates on this thread; splitting it across
+                // cores needs a streaming raw-entry API the zip crate doesn't have.
+                add_entry(&mut z, first, level, p)?;
+                rest = &rest[1..];
+                continue;
             }
+            let (mut k, mut bytes) = (0, 0);
+            while k < rest.len().min(ZIP_BATCH_ENTRIES) && bytes < ZIP_BATCH && !large(&rest[k]) {
+                if let Kind::File(len) = rest[k].kind {
+                    bytes += len;
+                }
+                k += 1;
+            }
+            let (batch, tail) = rest.split_at(k);
+            rest = tail;
+            while !queue.is_empty() && (queue.len() >= 2 * n || inflight + bytes > ZIP_INFLIGHT) {
+                inflight -= merge(&mut z, queue.pop_front().expect("not empty"))?;
+            }
+            let (done, result) = mpsc::channel();
+            jobs.send((batch, done)).map_err(|_| crashed())?;
+            queue.push_back((result, bytes));
+            inflight += bytes;
+        }
+        while let Some(b) = queue.pop_front() {
+            merge(&mut z, b)?;
+        }
+        Ok(())
+    })?;
+    z.finish().map_err(|err| zip_err("zip", err))
+}
+
+/// Zip a run of entries into memory (on a worker thread). One writer per batch reuses
+/// one deflate state for all its files; a fresh ~300 KB state per file fragments the
+/// heap until it holds hundreds of MB.
+fn zip_batch(batch: &[Entry], level: Option<u32>, p: &Arc<Progress>) -> Batch {
+    let mut z = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    for e in batch {
+        add_entry(&mut z, e, level, p)?;
+    }
+    Ok(z.finish().map_err(|err| zip_err("zip", err))?.into_inner())
+}
+
+/// Append the next finished batch; returns the source bytes it frees.
+fn merge<W: Write + Seek>(
+    z: &mut zip::ZipWriter<W>,
+    (result, bytes): (mpsc::Receiver<Batch>, u64),
+) -> Result<u64> {
+    let data = result.recv().map_err(|_| crashed())??;
+    let batch = zip::ZipArchive::new(io::Cursor::new(data)).map_err(|err| zip_err("zip", err))?;
+    z.merge_archive(batch).map_err(|err| zip_err("zip", err))?;
+    Ok(bytes)
+}
+
+fn add_entry<W: Write + Seek>(
+    z: &mut zip::ZipWriter<W>,
+    e: &Entry,
+    level: Option<u32>,
+    p: &Arc<Progress>,
+) -> Result<()> {
+    let opts = zip_options(e, level);
+    match &e.kind {
+        Kind::Dir => z.add_directory(format!("{}/", e.name), opts),
+        Kind::Link(target) => z.add_symlink(&e.name, target.to_string_lossy(), opts),
+        Kind::File(len) => {
+            z.start_file(&e.name, opts.large_file(*len >= u64::from(u32::MAX)))
+                .map_err(|err| zip_err(&e.name, err))?;
+            return copy_file(e, z, p);
         }
     }
-    z.finish().map_err(|err| zip_err("zip", err))
+    .map_err(|err| zip_err(&e.name, err))
+}
+
+fn zip_options(e: &Entry, level: Option<u32>) -> zip::write::SimpleFileOptions {
+    use zip::CompressionMethod::{Deflated, Stored};
+    let mut opts = zip::write::SimpleFileOptions::default();
+    opts = match e.kind {
+        Kind::File(len) if len >= PROBE && incompressible(&e.abs) => {
+            opts.compression_method(Stored)
+        }
+        _ => opts
+            .compression_method(Deflated)
+            .compression_level(level.map(i64::from)),
+    };
+    if let Some(t) = e.meta.modified().ok().and_then(dos_time) {
+        opts = opts.last_modified_time(t);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        opts = opts.unix_permissions(e.meta.permissions().mode() & 0o777);
+    }
+    opts
+}
+
+/// Whether deflate barely shrinks the file's first MiB, as with photos, video, archives
+/// and random data. Storing those costs nothing and saves all the CPU.
+fn incompressible(path: &Path) -> bool {
+    let mut head = Vec::new();
+    if File::open(path)
+        .and_then(|f| f.take(PROBE).read_to_end(&mut head))
+        .is_err()
+    {
+        return false; // the real read reports the error
+    }
+    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(&head)
+        .and_then(|()| enc.finish())
+        .is_ok_and(|out| out.len() as u64 * 100 >= head.len() as u64 * 97)
+}
+
+fn zip_err(name: &str, e: zip::result::ZipError) -> Error {
+    Error::new(Code::IoError, format!("{name}: {e}"))
+}
+
+fn crashed() -> Error {
+    Error::new(Code::IoError, "a zip worker thread crashed")
 }
 
 fn write_7z(
