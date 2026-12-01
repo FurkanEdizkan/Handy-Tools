@@ -1,5 +1,5 @@
-//! RAR and split 7z (`x.7z.001`) go through the system `unrar` / `7z`: no pure-Rust
-//! decoder covers them. Arguments are fixed (no shell), stdin is closed so a password
+//! RAR goes through the system `unrar` (or `7z`, which also reads RAR): no pure-Rust
+//! decoder covers it. Arguments are fixed (no shell), stdin is closed so a password
 //! prompt can't hang, and cancelling kills the child.
 
 use std::fs;
@@ -9,7 +9,6 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use crate::format::Format;
 use crate::{Code, Error, Progress, Result};
 
 pub struct Tool {
@@ -28,7 +27,7 @@ pub const UNRAR: Tool = Tool {
 pub const SEVEN_ZIP: Tool = Tool {
     name: "7z",
     binaries: &["7z", "7zz", "7za"],
-    purpose: "extract split .7z.001 sets, and .rar without unrar",
+    purpose: "extract .rar when unrar is missing",
 };
 
 pub const TOOLS: [&Tool; 2] = [&UNRAR, &SEVEN_ZIP];
@@ -76,19 +75,17 @@ fn candidates(tool: &Tool) -> Vec<String> {
     v
 }
 
-/// Extract `src` (a RAR or split 7z) into `root`. `fresh_root` means `root` is our own
-/// staging dir, so any symlinks the tool created can be removed afterwards.
+/// Extract the RAR `src` (and its volumes) into `root`. `fresh_root` means `root` is our
+/// own staging dir, so any symlinks the tool created can be removed afterwards.
 pub fn extract(
     src: &Path,
-    format: Format,
     root: &Path,
     password: Option<&str>,
     overwrite: bool,
     fresh_root: bool,
     p: &Progress,
 ) -> Result<()> {
-    let unrar = (format == Format::Rar).then(|| UNRAR.find()).flatten();
-    let (bin, args) = if let Some(bin) = unrar {
+    let (bin, args) = if let Some(bin) = UNRAR.find() {
         let mut a = vec![
             "x".to_string(),
             "-y".into(),
@@ -111,16 +108,10 @@ pub fn extract(
         a.push(format!("-o{}", root.display()));
         (bin, a)
     } else {
-        let tool = if format == Format::Rar {
-            &UNRAR
-        } else {
-            &SEVEN_ZIP
-        };
-        return Err(Error::new(
-            Code::MissingBinary,
-            format!("{} needs {} on PATH", format.name(), tool.name),
-        )
-        .with_detail(tool.install_hint()));
+        return Err(
+            Error::new(Code::MissingBinary, "rar needs unrar (or 7z) on PATH")
+                .with_detail(UNRAR.install_hint()),
+        );
     };
 
     p.set_item(&src.display().to_string());

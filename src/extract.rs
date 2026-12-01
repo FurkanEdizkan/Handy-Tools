@@ -5,7 +5,7 @@
 //! mode stages into a hidden temp dir next to the archive so a failed or cancelled run
 //! leaves nothing behind.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use tempfile::TempDir;
 
 use crate::codec::{self, READ_BUF};
 use crate::format::{self, Codec, Format};
+use crate::split::Joined;
 use crate::{Code, CountingReader, Error, Progress, Result};
 
 /// One copy buffer per job, reused for every entry.
@@ -74,8 +75,6 @@ fn run(req: &ExtractRequest, p: &Arc<Progress>) -> Result<Outcome> {
                 .with_detail(missing.join(", ")),
         );
     }
-    p.total.store(meta.len(), Ordering::Relaxed);
-
     let (root, staging) = match &req.dest {
         Some(d) => {
             fs::create_dir_all(d).map_err(|e| Error::io(d.display(), e))?;
@@ -103,21 +102,18 @@ fn run(req: &ExtractRequest, p: &Arc<Progress>) -> Result<Outcome> {
     let password = req.password.as_deref();
 
     match format {
-        Format::Tar(codec) => tar_entries(open_stream(src, codec, p)?, &mut w)?,
+        Format::Tar(codec) => tar_entries(open_stream(&volumes, codec, p)?, &mut w)?,
         Format::Stream(codec) => {
             let name = stream_output_name(src);
-            w.file(&name, &mut open_stream(src, codec, p)?, None, None)?;
+            w.file(&name, &mut open_stream(&volumes, codec, p)?, None, None)?;
         }
-        Format::Zip => zip_entries(counted(src, p)?, password, &mut w)?,
-        Format::SevenZ if volumes.len() == 1 && !is_split_7z(src) => {
-            sevenz_entries(counted(src, p)?, password, &mut w)?
-        }
-        Format::SevenZ | Format::Rar => {
-            // The tool reads every volume itself; its progress is opaque, so report none.
-            p.total.store(0, Ordering::Relaxed);
+        Format::Zip => zip_entries(counted(&volumes, p)?, password, &mut w)?,
+        Format::SevenZ => sevenz_entries(counted(&volumes, p)?, password, &mut w)?,
+        Format::Rar => {
+            // unrar reads every volume itself; its progress is opaque, so report none.
             let fresh = staging.is_some();
             let overwrite = req.overwrite || fresh;
-            crate::external::extract(src, format, &root, password, overwrite, fresh, p)?;
+            crate::external::extract(src, &root, password, overwrite, fresh, p)?;
         }
     }
     w.report();
@@ -269,36 +265,43 @@ fn set_dir_mode(path: &Path, mode: Option<u32>) {
     let _ = (path, mode);
 }
 
-pub(crate) fn counted(src: &Path, p: &Arc<Progress>) -> Result<CountingReader<File>> {
-    let f = File::open(src).map_err(|e| Error::io(src.display(), e))?;
-    Ok(CountingReader::new(f, p.clone()))
+/// The archive's volumes (one file, or every part of a split set) as one counted stream.
+/// Sets the progress total to their combined size.
+pub(crate) fn counted(volumes: &[PathBuf], p: &Arc<Progress>) -> Result<CountingReader<Joined>> {
+    let j = Joined::open(volumes)?;
+    p.total.store(j.len(), Ordering::Relaxed);
+    Ok(CountingReader::new(j, p.clone()))
 }
 
 /// Decoded stream of a tarball or bare stream, counting compressed bytes for progress.
-pub(crate) fn open_stream(src: &Path, codec: Codec, p: &Arc<Progress>) -> Result<Box<dyn Read>> {
+pub(crate) fn open_stream(
+    volumes: &[PathBuf],
+    codec: Codec,
+    p: &Arc<Progress>,
+) -> Result<Box<dyn Read>> {
     if codec == Codec::Xz
-        && let Some(r) = xz_parallel(src, p)?
+        && let Some(r) = xz_parallel(volumes, p)?
     {
         return Ok(r);
     }
-    let r = counted(src, p)?;
+    let r = counted(volumes, p)?;
     let r: Box<dyn Read> = match codec {
         Codec::None => Box::new(io::BufReader::with_capacity(READ_BUF, r)),
-        c => codec::decoder(c, r).map_err(|e| Error::io(src.display(), e))?,
+        c => codec::decoder(c, r).map_err(|e| Error::io(volumes[0].display(), e))?,
     };
     Ok(r)
 }
 
 /// Multi-threaded xz decoding, only for files with several blocks: the parallel reader
 /// holds whole blocks in memory, so a single-block file would be read entirely into RAM.
-fn xz_parallel(src: &Path, p: &Arc<Progress>) -> Result<Option<Box<dyn Read>>> {
+fn xz_parallel(volumes: &[PathBuf], p: &Arc<Progress>) -> Result<Option<Box<dyn Read>>> {
     // Each worker holds a whole block (24 MiB for `xz -T0` output) plus its output, so
     // cap the workers: 8 already decodes faster than disks write, at ~1/4 the memory.
     let threads = crate::codec::threads().min(8);
     if threads < 2 {
         return Ok(None);
     }
-    let r = lzma_rust2::XzReaderMt::new(counted(src, p)?, true, threads);
+    let r = lzma_rust2::XzReaderMt::new(counted(volumes, p)?, true, threads);
     p.done.store(0, Ordering::Relaxed); // the index read at the end isn't progress
     match r {
         Ok(r) if r.block_count() > 1 => Ok(Some(Box::new(r))),
@@ -330,7 +333,7 @@ fn tar_entries(r: impl Read, w: &mut Writer) -> Result<()> {
     Ok(())
 }
 
-fn zip_entries(r: CountingReader<File>, password: Option<&str>, w: &mut Writer) -> Result<()> {
+fn zip_entries(r: CountingReader<Joined>, password: Option<&str>, w: &mut Writer) -> Result<()> {
     let mut ar = zip::ZipArchive::new(r).map_err(zip_err)?;
     for i in 0..ar.len() {
         w.p.check()?;
@@ -384,7 +387,7 @@ fn dos_time(d: zip::DateTime) -> Option<SystemTime> {
         .map(|s| UNIX_EPOCH + Duration::from_secs(s))
 }
 
-fn sevenz_entries(r: CountingReader<File>, password: Option<&str>, w: &mut Writer) -> Result<()> {
+fn sevenz_entries(r: CountingReader<Joined>, password: Option<&str>, w: &mut Writer) -> Result<()> {
     let pw = password.map_or_else(sevenz_rust2::Password::empty, Into::into);
     let mut ar = sevenz_rust2::ArchiveReader::new(r, pw).map_err(sevenz_err)?;
     // ponytail: each LZMA2 worker holds ~3 decoded chunks (64 MiB each in our own 7z
@@ -433,14 +436,13 @@ pub(crate) fn sevenz_err(e: sevenz_rust2::Error) -> Error {
     }
 }
 
-pub(crate) fn is_split_7z(src: &Path) -> bool {
-    !file_name(src).to_ascii_lowercase().ends_with(".7z")
-}
-
-/// `notes.txt.gz` → `notes.txt`; a sniffed stream with no known suffix gets `.out` so it
-/// can't collide with its own source.
+/// `notes.txt.gz` (or a part, `notes.txt.gz.001`) → `notes.txt`; a sniffed stream with
+/// no known suffix gets `.out` so it can't collide with its own source.
 pub(crate) fn stream_output_name(src: &Path) -> String {
-    let name = file_name(src);
+    let mut name = file_name(src);
+    if let Some(stem) = format::split_part(&name.to_ascii_lowercase()) {
+        name.truncate(stem);
+    }
     let lower = name.to_ascii_lowercase();
     for ext in [".gz", ".bz2", ".xz", ".zst"] {
         if lower.len() > ext.len() && lower.ends_with(ext) {

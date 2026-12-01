@@ -11,7 +11,8 @@ src/
   extract.rs   local_path(), entry loops for tar/zip/7z/streams, smart staging + finalize
   compress.rs  gather (sorted walk), tar/zip/7z/stream writers, .partial + persist
   list.rs      entry listing without extraction
-  external.rs  RAR and split 7z through unrar/7z, doctor probes
+  split.rs     numbered split sets: Joined (read parts as one stream), SplitWriter, parse_size
+  external.rs  RAR through unrar/7z, doctor probes
   main.rs      CLI: routing, options, progress line, --json, Ctrl-C
   tui.rs       ratatui file browser
   mcp.rs       rmcp stdio server
@@ -41,11 +42,12 @@ skills/handy/  the agent skill shipped in every release archive
 | --- | --- | --- |
 | gzip | flate2 (zlib-rs), multi-member | gzp, parallel blocks |
 | zstd | libzstd, 2 GiB window | libzstd, multithreaded |
-| xz | lzma-rust2, parallel for multi-block files | lzma-rust2, multithreaded (blocks = 3× dictionary) |
+| xz | lzma-rust2, parallel for multi-block files | lzma-rust2, multithreaded (blocks = 3× dictionary, threads capped by a 4 GiB memory budget) |
 | bzip2 | libbz2-rs-sys (pure Rust), multi-stream | same, single-threaded |
-| zip | zip (Deflate via zlib-rs, Deflate64, bzip2, zstd, AES) | zip, Deflate |
-| 7z | sevenz-rust2 (LZMA/LZMA2/PPMd/BZip2/Deflate/zstd, AES) | sevenz-rust2, multithreaded LZMA2 |
-| rar, split 7z | system `unrar` / `7z` | — |
+| zip | zip (Deflate via zlib-rs, Deflate64, bzip2, zstd, AES) | zip, Deflate on every core (batches of entries merged in order; files ≥ 64 MiB stream on one); files that don't shrink are stored |
+| 7z | sevenz-rust2 (LZMA/LZMA2/PPMd/BZip2/Deflate/zstd, AES) | sevenz-rust2, multithreaded LZMA2 (same blocks and memory budget as xz) |
+| split sets (`x.7z.001`, any format) | `Joined` over the parts | `SplitWriter` (`--split`) |
+| rar | system `unrar` / `7z` | — |
 
 Everything is pure Rust except zstd, which binds the C library (statically
 linked). The multithreaded xz reader holds whole blocks in memory, so it is

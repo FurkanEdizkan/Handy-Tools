@@ -30,14 +30,16 @@ subprocess of your own client.
 | tool | arguments | returns |
 | --- | --- | --- |
 | `archive_extract` | `source`, `destination?`, `password?`, `overwrite?` | `output`, `format`, `entries` |
-| `archive_compress` | `sources[]`, `output?`, `format?`, `level? (1-9)`, `overwrite?` | `output`, `format`, `entries`, `bytes` |
+| `archive_compress` | `sources[]`, `output?`, `format?`, `level? (1-9)`, `overwrite?`, `split? ("2G")` | `output`, `parts[]`, `format`, `entries`, `bytes` |
 | `archive_list` | `source`, `password?`, `limit? (200)` | `format`, `entries[{name,size,kind}]`, `total_entries`, `total_size`, `truncated`, `volumes`, `missing_volumes` |
 | `doctor` | — | `version`, `built_in`, `tools[{name,found,install_hint}]` |
 
 Pass absolute paths. Without `destination`, extraction creates a fresh folder
 next to the archive (or lifts its single top-level entry) and never
 overwrites; read the actual path from `output`. Without `output`, compression
-writes `<first source>.<OS default>` next to the first source. Long jobs send
+writes `<first source>.<OS default>` next to the first source. With `split`
+it writes numbered parts `<output>.001`, `.002`, … (`parts` lists them;
+`output` is the first); extract or list a split set by passing any part. Long jobs send
 progress notifications when the client provides a progress token, and a
 client cancel stops the job after it has cleaned up.
 
@@ -59,7 +61,7 @@ the two kinds of failure apart:
 | --- | --- | --- |
 | `UNSUPPORTED_INPUT` | 1 | not an archive, or a format handy can't write (RAR) |
 | `BAD_REQUEST` | 1 | wrong arguments, missing/wrong password, missing volumes (listed in `detail`) |
-| `MISSING_BINARY` | 1 | .rar or split .7z needs `unrar`/`7z`; `detail` has the install command |
+| `MISSING_BINARY` | 1 | .rar needs `unrar` (or `7z`); `detail` has the install command |
 | `NOT_FOUND` | 2 | a path doesn't exist |
 | `PERMISSION_DENIED` | 2 | not readable/writable, or outside `--allow-roots` |
 | `IO_ERROR` | 2 | corrupt or truncated archive, disk full, unsafe entry path |

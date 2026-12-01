@@ -76,6 +76,9 @@ struct CompressArgs {
     /// Replace an existing output instead of picking a free name like `x-1.tar.zst`.
     #[serde(default)]
     overwrite: bool,
+    /// Cut the archive into parts of this size, e.g. "500M" or "2G" (1024-based, at
+    /// least 64K). Parts are `<output>.001`, `.002`, ...; extract with the `.001` part.
+    split: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -106,7 +109,7 @@ impl Handy {
 
     #[tool(
         name = "archive_extract",
-        description = "Extract any archive (zip, 7z, tar, tar.gz/bz2/xz/zst, .gz/.bz2/.xz/.zst; rar and split .7z.001 when unrar/7z are installed). By default creates a fresh folder next to the archive and never overwrites; returns the path in `output`."
+        description = "Extract any archive (zip, 7z, tar, tar.gz/bz2/xz/zst, .gz/.bz2/.xz/.zst; split sets such as x.7z.001 or x.zip.001 (pass any part); rar when unrar or 7z is installed). By default creates a fresh folder next to the archive and never overwrites; returns the path in `output`."
     )]
     async fn archive_extract(
         &self,
@@ -142,7 +145,7 @@ impl Handy {
 
     #[tool(
         name = "archive_compress",
-        description = "Compress files/folders into one archive, atomically (a failed run leaves nothing). The format follows `output`'s extension; prefer .tar.zst for large data (fast, multi-threaded). Never overwrites unless `overwrite` is true; returns the path in `output`."
+        description = "Compress files/folders into one archive, atomically (a failed run leaves nothing). The format follows `output`'s extension; prefer .tar.zst for large data (fast, multi-threaded). `split` (e.g. \"2G\") cuts it into numbered parts `<output>.001`, `.002`, ... listed in `parts`. Never overwrites unless `overwrite` is true; returns the path in `output`."
     )]
     async fn archive_compress(
         &self,
@@ -162,6 +165,16 @@ impl Handy {
             if a.level.is_some_and(|l| !(1..=9).contains(&l)) {
                 return Err(Error::new(Code::BadRequest, "level must be 1-9"));
             }
+            let split = a
+                .split
+                .as_deref()
+                .map(|s| {
+                    crate::split::parse_size(s).ok_or_else(|| {
+                        Error::new(Code::BadRequest, format!("can't read split size {s:?}"))
+                            .with_detail("use e.g. 500M or 2G")
+                    })
+                })
+                .transpose()?;
             Ok(CompressRequest {
                 sources: a
                     .sources
@@ -172,6 +185,7 @@ impl Handy {
                 format,
                 level: a.level,
                 overwrite: a.overwrite,
+                split,
             })
         })() {
             Ok(r) => r,
@@ -181,7 +195,7 @@ impl Handy {
         match r {
             Ok(o) => success(
                 json!({
-                    "output": o.output, "format": o.format.name(),
+                    "output": o.output, "parts": o.parts, "format": o.format.name(),
                     "entries": o.entries, "bytes": o.bytes,
                 }),
                 &p,
@@ -229,7 +243,7 @@ impl Handy {
 
     #[tool(
         name = "doctor",
-        description = "Report the handy version and whether the optional unrar/7z tools (needed only for .rar and split .7z.001) are installed, with install hints."
+        description = "Report the handy version and whether the optional unrar/7z tools (needed only for .rar) are installed, with install hints."
     )]
     async fn doctor(&self) -> CallToolResult {
         let tools: Vec<Value> = TOOLS

@@ -17,10 +17,11 @@ Engine modules:
 
 - `lib.rs` — `Error { code, message, detail }` with stable `Code`s and `exit_code()` (1 = bad request: `UNSUPPORTED_INPUT`, `BAD_REQUEST`, `MISSING_BINARY`; 2 = failed while running: `IO_ERROR`, `PERMISSION_DENIED`, `NOT_FOUND`, `ABORTED`), `Progress` (atomics the UIs poll + cancel flag + warnings), `CountingReader` (counts compressed bytes, fails reads after cancel with a non-`Interrupted` error).
 - `format.rs` — `Format`/`Codec`, `detect()` (extension → magic bytes → peek 512 decoded bytes for "ustar"), `from_ext()`, `default_format()` (Linux tar.zst / macOS tar.gz / Windows zip; single file → bare stream), `split_ext()`/`candidates()`/`unique_path()` (compound-extension aware `-1`, `-2` naming), `volumes()` (multi-part RAR/7z with gap detection).
-- `codec.rs` — the single codec map: `decoder()` (also used for the cheap peek, so it must stay single-threaded) and `Encoder` (gzp parallel gzip, multithreaded zstd/xz, bzip2).
+- `codec.rs` — the single codec map: `decoder()` (also used for the cheap peek, so it must stay single-threaded) and `Encoder` (gzp parallel gzip, multithreaded zstd/xz, bzip2). `lzma_mt()` sizes the 7z/xz encoders: blocks of 3× the dictionary, threads capped by a 4 GiB budget (unbounded, `-l 9` on many cores wanted ~30 GB).
 - `extract.rs` — `local_path()` validates every entry name; own entry loops for tar/zip/7z/streams (never the crates' `unpack`/`extract`, which rewrite unsafe paths and create symlinks); smart mode stages in `.<archive>.handy-partial-*` and lifts a single top-level entry or renames to `<stem>`.
-- `compress.rs` — sorted walk, writers, `.partial` temp file + `persist_noclobber` over free-name candidates (or `persist` with `--overwrite`).
-- `list.rs` — listing without extraction. `external.rs` — RAR/split 7z through `unrar`/`7z` (fixed args, no shell, stdin closed, symlinks removed from staging) and the doctor probes.
+- `compress.rs` — sorted walk, writers, `.partial` temp file + `persist_noclobber` over free-name candidates (or `persist` with `--overwrite`). Zip is parallel: workers zip runs of entries into in-memory zips that `merge_archive` appends in walk order (one `ZipWriter` per batch on purpose: `ZipFileBuilder`'s fresh deflate state per file fragments glibc's heap into hundreds of MB); files ≥ 1 MiB whose first MiB doesn't deflate are stored.
+- `split.rs` — numbered split sets (`x.7z.001`, `x.zip.001`, any format): `Joined` reads the parts as one Read+Seek stream (`extract::counted` always goes through it, so one file is a one-part set), `SplitWriter` writes `--split` parts as `.partial` temps that `compress::persist_parts` renames to `<out>.001…` (skipping bases with stale higher parts; `--overwrite` deletes them). Both keep only one part open. `format::split_part` decides what counts as a part: 3 digits, or more after a known archive extension.
+- `list.rs` — listing without extraction. `external.rs` — RAR only, through `unrar`/`7z` (fixed args, no shell, stdin closed, symlinks removed from staging), and the doctor probes.
 
 [AGENTS.md](AGENTS.md) is the canonical reference for agents (MCP tools, JSON results, error codes) and [skills/handy/SKILL.md](skills/handy/SKILL.md) the skill — update both when CLI flags, JSON output, error codes or MCP tools change.
 
@@ -37,7 +38,7 @@ cargo run -- mcp                    # MCP server on stdio
 scripts/bench.sh [go-htools]        # hyperfine vs the Go build and system tools (downloads the kernel tree)
 ```
 
-The toolchain is pinned in `rust-toolchain.toml` (1.100; sevenz-rust2 needs ≥ 1.93). Tests that need `7z`/`unrar` skip when the binary is missing; `tests/missing_binary.rs` empties PATH and so lives in its own test binary.
+The toolchain is pinned in `rust-toolchain.toml` (1.100; sevenz-rust2 needs ≥ 1.93). Tests that need `7z`/`unrar` skip when the binary is missing; `tests/missing_binary.rs` empties PATH and so lives in its own test binary. `tests/large.rs` (over-4 GiB round trips, ~15 GiB of disk under `target/tmp`) is `#[ignore]`d: run it with `cargo test --release --test large -- --ignored` when touching zip64, split or streaming code.
 
 ## Rules worth knowing
 

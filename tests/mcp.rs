@@ -132,6 +132,43 @@ fn compress_list_extract_round_trip() {
 }
 
 #[test]
+fn split_compress_then_extract_from_the_first_part() {
+    let d = tempfile::tempdir().unwrap();
+    let blob = noise(200_000);
+    write(d.path(), "media/clip.bin", &blob);
+    let mut c = Client::start(&[]);
+    let r = c.call(
+        "archive_compress",
+        json!({
+            "sources": [d.path().join("media")],
+            "output": d.path().join("media.zip"),
+            "split": "64K",
+        }),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let parts = r["parts"].as_array().unwrap().clone();
+    assert!(parts.len() >= 3, "{r}");
+
+    let l = c.call("archive_list", json!({ "source": parts[0] }));
+    assert_eq!(l["volumes"].as_array().unwrap().len(), parts.len(), "{l}");
+
+    std::fs::remove_dir_all(d.path().join("media")).unwrap();
+    let x = c.call("archive_extract", json!({ "source": parts[0] }));
+    assert_eq!(x["ok"], true, "{x}");
+    assert_eq!(
+        std::fs::read(d.path().join("media/clip.bin")).unwrap(),
+        blob
+    );
+
+    let bad = c.call(
+        "archive_compress",
+        json!({ "sources": [d.path().join("media")], "split": "tiny" }),
+    );
+    assert_eq!(bad["_is_error"], true);
+    assert_eq!(bad["error"]["code"], "BAD_REQUEST");
+}
+
+#[test]
 fn failures_are_tool_errors_not_protocol_errors() {
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "notes.txt", b"plain");

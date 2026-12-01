@@ -15,8 +15,7 @@ newest release, verifies it against `checksums.txt`, and installs `handy` to
 - removes binaries left by the old Go suite (`htools`, `htoolsd`, `htools-mcp`,
   `htools-gui`) and prints the command to re-point an MCP client that still
   runs `htools-mcp`;
-- lists `unrar` / `7z` if they're missing — only `.rar` and split `.7z.001`
-  need them.
+- lists `unrar` / `7z` if they're missing — only `.rar` needs them.
 
 | flag | env | meaning |
 | --- | --- | --- |
@@ -40,7 +39,7 @@ Download `handy-tools_<version>_windows_amd64.zip` from the
 [latest release](https://github.com/FurkanEdizkan/Handy-Tools/releases),
 extract it, and put `handy.exe` somewhere on your PATH (Windows on ARM runs it
 under x64 emulation). Windows may warn that
-the binary is unsigned. For `.rar` and split `.7z.001`, install
+the binary is unsigned. For `.rar`, install
 [7-Zip](https://7-zip.org); handy finds it in `C:\Program Files\7-Zip` even if
 it isn't on PATH. Copy `skills\handy\SKILL.md` from the zip to
 `%USERPROFILE%\.claude\skills\handy\` to give Claude the skill.
@@ -60,6 +59,6 @@ cargo install --path . --locked     # → ~/.cargo/bin/handy
 | tool | used for | install |
 | --- | --- | --- |
 | `unrar` | `.rar` | `apt install unrar` · `dnf install unrar` · `pacman -S unrar` |
-| `7z` / `7zz` | split `.7z.001`, and `.rar` without unrar | `apt install 7zip` · `pacman -S 7zip` · `brew install sevenzip` |
+| `7z` / `7zz` | `.rar` when unrar is missing | `apt install 7zip` · `pacman -S 7zip` · `brew install sevenzip` |
 
 `handy doctor` shows what's installed.

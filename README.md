@@ -33,6 +33,8 @@ handy photos.tar.zst        # extract next to the archive → photos/
 handy photos                # compress the folder → photos.tar.zst
 handy x big.7z -o ~/data    # extract into a specific folder
 handy c a.txt b/ -o out.zip # pack several things; the extension picks the format
+handy c big -o big.7z --split 2G   # parts big.7z.001, .002, … (7-Zip compatible)
+handy big.7z.001            # extract a split set from any of its parts
 handy ls release.tar.xz     # look inside without extracting
 handy                       # file browser: arrows, Enter extracts, space + c compresses
 ```
@@ -45,10 +47,12 @@ handy                       # file browser: arrows, Enter extracts, space + c co
 | 7z (LZMA2, AES) | ✓ | ✓ |
 | tar, tar.gz/tgz, tar.bz2, tar.xz, tar.zst | ✓ | ✓ |
 | single-file .gz, .bz2, .xz, .zst | ✓ | ✓ |
-| rar, split .7z.001 sets | ✓ via `unrar` / `7z` | — |
+| split sets of any of the above (`x.7z.001`, `x.zip.001`, `x.tar.zst.001`) | ✓ | ✓ `--split SIZE` |
+| rar, multi-part rar | ✓ via `unrar` / `7z` | — |
 
-Everything except RAR and split 7z is built in (pure Rust, plus the C
-zstd library). `handy doctor` shows whether `unrar`/`7z` are installed and
+Everything except RAR is built in (pure Rust, plus the C zstd library).
+Split sets made by `7z -v` (or HJSplit-style `name.001`) extract without
+7-Zip installed. `handy doctor` shows whether `unrar`/`7z` are installed and
 how to get them.
 
 With no `-o`, `handy c` picks what your OS opens natively: `.tar.zst` on
