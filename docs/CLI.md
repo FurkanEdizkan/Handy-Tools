@@ -5,7 +5,7 @@ handy                         file browser (when stdin and stdout are a terminal
 handy <archive> [options]     extract (same as `handy x`)
 handy <folder>  [options]     compress (same as `handy c`)
 handy x|extract  <archive>    [-o DIR] [--password PW] [--overwrite]
-handy c|compress <path>...    [-o FILE] [-f FORMAT] [-l 1-9] [--overwrite]
+handy c|compress <path>...    [-o FILE] [-f FORMAT] [-l 1-9] [--split SIZE] [--overwrite]
 handy ls|list    <archive>    [--password PW] [--limit N]
 handy doctor
 handy tui [DIR]
@@ -22,6 +22,7 @@ progress line or warnings). Options may come before or after paths.
 handy x photos.tar.zst           # → ./photos/ next to the archive
 handy x release.zip -o build/    # into build/ (created if needed)
 handy x secret.7z --password pw
+handy x backup.7z.001            # split set (7z -v, handy --split): any part works
 handy x set.part1.rar            # multi-part RAR: point at the first volume
 ```
 
@@ -34,7 +35,9 @@ handy x set.part1.rar            # multi-part RAR: point at the first volume
   unless `--overwrite` is given (folders merge).
 - A bare stream (`notes.txt.gz`) becomes `notes.txt`.
 - Formats are detected by extension, then by content.
-- Missing volumes of a multi-part set are reported before anything runs.
+- Split sets (`x.7z.001`, `x.zip.001`, `x.tar.zst.001`, `name.001`) are read
+  natively, as one archive cut into pieces; 7-Zip doesn't need to be
+  installed. Pass any part. Missing parts are reported before anything runs.
 
 ## Compress
 
@@ -44,6 +47,7 @@ handy c big.log                      # → big.log.zst (single file: bare stream
 handy c src docs -o release.tar.xz   # format from the extension
 handy c data -o data.7z -l 9         # 1 = fastest, 9 = smallest
 handy c data -f zip                  # → data.zip
+handy c media -o media.zip --split 2G  # → media.zip.001, .002, … of 2 GiB each
 ```
 
 Output formats: `tar.zst`, `tar.gz`, `tar.xz`, `tar.bz2`, `tar`, `zip`, `7z`,
@@ -51,6 +55,16 @@ and for a single file `zst`, `gz`, `xz`, `bz2`. `-f` overrides the extension.
 An existing output gets a free name (`out-1.zip`) unless `--overwrite`.
 Folders keep empty directories, permissions and modification times; symlinks
 are stored as links (7z skips them); FIFOs and devices are skipped.
+
+`--split SIZE` (`64K` minimum; `500M`, `2G`, `1T`; 1024-based like `7z -v`)
+cuts the archive into `FILE.001`, `FILE.002`, … Every part but the last is
+exactly SIZE bytes. The parts are one archive cut into pieces, so handy,
+7-Zip, PeaZip and WinRAR open the set from `.001`; tools that can't (Windows
+Explorer, macOS Archive Utility, `unzip`) open the joined file:
+`cat media.zip.0* > media.zip` (`copy /b media.zip.001+media.zip.002 media.zip`
+on Windows). `--json` lists every part in `parts`; plain output prints the
+first part. A taken name moves the whole set to `media-1.zip.001`, …;
+`--overwrite` replaces the set and deletes leftover higher parts from an older one.
 
 ## List
 
@@ -60,12 +74,13 @@ handy ls big.zip --json --limit 50
 ```
 
 Zip and 7z read their index instantly; tarballs are decompressed and scanned
-(nothing is written). Listing RAR and split 7z isn't supported.
+(nothing is written). Split sets list like the archive they make up. Listing
+RAR isn't supported.
 
 ## Doctor
 
 Shows the version and whether `unrar` and `7z` are installed (needed only for
-`.rar` and split `.7z.001`), with an install command for your OS.
+`.rar`), with an install command for your OS.
 
 ## Progress, cancellation, output
 

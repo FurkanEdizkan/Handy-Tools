@@ -14,7 +14,7 @@ Be kind. Assume good faith.
 - [rustup](https://rustup.rs) — the pinned toolchain in `rust-toolchain.toml`
   installs itself on the first `cargo` command.
 - A C compiler (for the bundled zstd).
-- Optional, to exercise every test locally: `7z` (split 7z) and `unrar`.
+- Optional, to exercise every test locally: `7z` (interop with 7-Zip split sets) and `unrar`.
 
 ## Getting started
 

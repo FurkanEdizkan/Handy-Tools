@@ -11,8 +11,8 @@ scripts and agents key off them.
 | code | exit | typical cause |
 | --- | --- | --- |
 | `UNSUPPORTED_INPUT` | 1 | not an archive; writing RAR |
-| `BAD_REQUEST` | 1 | bad flags, unknown format, missing/wrong password, missing volumes (`detail` lists them), a bare stream asked to hold a folder |
-| `MISSING_BINARY` | 1 | `.rar` / split `.7z.001` without `unrar`/`7z`; `detail` has the install command |
+| `BAD_REQUEST` | 1 | bad flags, unknown format, missing/wrong password, missing volumes (`detail` lists them), a bare stream asked to hold a folder, a `--split` size under 64K |
+| `MISSING_BINARY` | 1 | `.rar` without `unrar`/`7z`; `detail` has the install command |
 | `NOT_FOUND` | 2 | source path doesn't exist |
 | `PERMISSION_DENIED` | 2 | can't read/write; MCP path outside `--allow-roots` |
 | `IO_ERROR` | 2 | corrupt/truncated archive, disk full, unsafe entry path, external tool failed (`detail` has its stderr) |

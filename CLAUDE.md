@@ -20,7 +20,8 @@ Engine modules:
 - `codec.rs` — the single codec map: `decoder()` (also used for the cheap peek, so it must stay single-threaded) and `Encoder` (gzp parallel gzip, multithreaded zstd/xz, bzip2).
 - `extract.rs` — `local_path()` validates every entry name; own entry loops for tar/zip/7z/streams (never the crates' `unpack`/`extract`, which rewrite unsafe paths and create symlinks); smart mode stages in `.<archive>.handy-partial-*` and lifts a single top-level entry or renames to `<stem>`.
 - `compress.rs` — sorted walk, writers, `.partial` temp file + `persist_noclobber` over free-name candidates (or `persist` with `--overwrite`).
-- `list.rs` — listing without extraction. `external.rs` — RAR/split 7z through `unrar`/`7z` (fixed args, no shell, stdin closed, symlinks removed from staging) and the doctor probes.
+- `split.rs` — numbered split sets (`x.7z.001`, `x.zip.001`, any format): `Joined` reads the parts as one Read+Seek stream (`extract::counted` always goes through it, so one file is a one-part set), `SplitWriter` writes `--split` parts as `.partial` temps that `compress::persist_parts` renames to `<out>.001…` (skipping bases with stale higher parts; `--overwrite` deletes them). Both keep only one part open. `format::split_part` decides what counts as a part: 3 digits, or more after a known archive extension.
+- `list.rs` — listing without extraction. `external.rs` — RAR only, through `unrar`/`7z` (fixed args, no shell, stdin closed, symlinks removed from staging), and the doctor probes.
 
 [AGENTS.md](AGENTS.md) is the canonical reference for agents (MCP tools, JSON results, error codes) and [skills/handy/SKILL.md](skills/handy/SKILL.md) the skill — update both when CLI flags, JSON output, error codes or MCP tools change.
 
@@ -37,7 +38,7 @@ cargo run -- mcp                    # MCP server on stdio
 scripts/bench.sh [go-htools]        # hyperfine vs the Go build and system tools (downloads the kernel tree)
 ```
 
-The toolchain is pinned in `rust-toolchain.toml` (1.100; sevenz-rust2 needs ≥ 1.93). Tests that need `7z`/`unrar` skip when the binary is missing; `tests/missing_binary.rs` empties PATH and so lives in its own test binary.
+The toolchain is pinned in `rust-toolchain.toml` (1.100; sevenz-rust2 needs ≥ 1.93). Tests that need `7z`/`unrar` skip when the binary is missing; `tests/missing_binary.rs` empties PATH and so lives in its own test binary. `tests/large.rs` (over-4 GiB round trips, ~15 GiB of disk under `target/tmp`) is `#[ignore]`d: run it with `cargo test --release --test large -- --ignored` when touching zip64, split or streaming code.
 
 ## Rules worth knowing
 
