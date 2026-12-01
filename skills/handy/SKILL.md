@@ -43,21 +43,25 @@ handy c PATH -o OUT.zip --split 2G --json   # parts OUT.zip.001, .002, … (64K 
 - For big data use `.tar.zst`: multi-threaded and fast. Use `.zip` when the recipient is
   on Windows, `.tar.gz` for the widest compatibility.
 - An existing output gets a free name (`out-1.tar.zst`) unless you pass `--overwrite`.
-- `--split SIZE` (`500M`, `2G`; 1024-based) cuts any format into numbered parts,
-  listed in `parts` (`output` is the first). handy and 7-Zip open the set from
-  `.001`; for Explorer/Finder/unzip, join them first: `cat OUT.zip.0* > OUT.zip`.
+- `--split SIZE` cuts any format into numbered parts, listed in `parts` (`output` is
+  the first). `K`/`M`/`G` are 1024-based (`100K` = 102400 bytes); for a hard decimal
+  limit such as an email cap, pass plain bytes (`--split 100000`). Every part but the
+  last is exactly SIZE.
+- A single part can't be opened on its own. handy and 7-Zip open the set from
+  `.001`; for Explorer/Finder/unzip, join them first: `cat OUT.zip.0* > OUT.zip`, or
+  on Windows `copy /b OUT.zip.001+OUT.zip.002+OUT.zip.003 OUT.zip`.
 - RAR can't be written.
 
 ## Inspect
 
 ```sh
-handy ls ARCHIVE --json --limit 200    # format, entries, total_entries, total_size, truncated
+handy ls ARCHIVE --json --limit 200    # format, entries[{name,size,kind}], total_entries, total_size, truncated, volumes, missing_volumes
 handy doctor --json                    # are unrar / 7z installed? (only needed for .rar)
 ```
 
 ## Results and errors
 
-Success: `{"ok": true, "action": ..., "output": "/abs/path", "format": ..., "entries": N, "warnings": [...]}` (compress adds `"parts": [...]` and `"bytes"`)
+Success (extract/compress): `{"ok": true, "action": ..., "output": "/abs/path", "format": ..., "entries": N, "warnings": [...]}`; compress adds `"parts": [...]` and `"bytes"`. Paths in results are absolute, except `source`/`sources`, which echo your arguments.
 
 Failure: `{"ok": false, "error": {"code": ..., "message": ..., "detail": ...}}`. The exit
 code is 1 when the request is wrong and 2 when the run failed:

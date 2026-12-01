@@ -56,8 +56,8 @@ An existing output gets a free name (`out-1.zip`) unless `--overwrite`.
 Folders keep empty directories, permissions and modification times; symlinks
 are stored as links (7z skips them); FIFOs and devices are skipped.
 
-`--split SIZE` (`64K` minimum; `500M`, `2G`, `1T`; 1024-based like `7z -v`)
-cuts the archive into `FILE.001`, `FILE.002`, … Every part but the last is
+`--split SIZE` (`64K` minimum; `500M`, `2G`, `1T`; 1024-based like `7z -v`;
+plain bytes such as `100000` for a decimal limit) cuts the archive into `FILE.001`, `FILE.002`, … Every part but the last is
 exactly SIZE bytes. The parts are one archive cut into pieces, so handy,
 7-Zip, PeaZip and WinRAR open the set from `.001`; tools that can't (Windows
 Explorer, macOS Archive Utility, `unzip`) open the joined file:
