@@ -327,7 +327,7 @@ fn run_compress(o: &Opts) -> Result<(), Error> {
             "action": "compress",
             "sources": o.paths,
             "output": out.output,
-            "parts": out.parts.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect::<Vec<_>>(),
+            "parts": absolute_all(&out.parts),
             "format": out.format.name(),
             "entries": out.entries,
             "bytes": out.bytes,
@@ -355,7 +355,7 @@ fn run_list(o: &Opts, src: &Path) -> Result<(), Error> {
                 "action": "list",
                 "source": src,
                 "format": l.format.name(),
-                "volumes": l.volumes,
+                "volumes": absolute_all(&l.volumes),
                 "missing_volumes": l.missing,
                 "total_entries": l.total_entries,
                 "total_size": l.total_size,
@@ -521,6 +521,13 @@ fn finish(o: &Opts, p: &Progress, output: &Path, mut summary: Value) {
         println!("{}", output.display());
         warn_all(o, p);
     }
+}
+
+fn absolute_all(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
+        .collect()
 }
 
 fn warn_all(o: &Opts, p: &Progress) {
