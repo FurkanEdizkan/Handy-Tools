@@ -521,13 +521,15 @@ mod tests {
     #[test]
     fn default_output_names() {
         let fmt = Format::Tar(crate::format::Codec::Zst);
+        // absolute() so "/" gains the current drive on Windows.
+        let abs = |p| std::path::absolute(p).unwrap();
         assert_eq!(
             default_output(Path::new("/data/photos"), fmt),
-            PathBuf::from("/data/photos.tar.zst")
+            abs("/data").join("photos.tar.zst")
         );
         assert_eq!(
             default_output(Path::new("/"), fmt),
-            PathBuf::from("/archive.tar.zst")
+            abs("/").join("archive.tar.zst")
         );
     }
 }

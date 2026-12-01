@@ -383,7 +383,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("ok");
         std::fs::create_dir(&root).unwrap();
-        let h = Handy::new(vec![std::fs::canonicalize(&root).unwrap()]);
+        // Same normalization as run().
+        let h = Handy::new(vec![fold_case(&std::fs::canonicalize(&root).unwrap())]);
         assert!(h.check(root.join("a.zip").to_str().unwrap()).is_ok());
         assert!(
             h.check(root.join("new/out.tar.zst").to_str().unwrap())

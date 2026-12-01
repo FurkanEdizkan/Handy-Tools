@@ -49,7 +49,12 @@ fn plain_output_is_just_the_path() {
     write(d.path(), "f.txt", b"f");
     let o = handy(d.path(), &["c", "f.txt", "-o", "f.zip"]);
     assert!(o.status.success());
-    assert_eq!(stdout(&o).trim(), d.path().join("f.zip").to_str().unwrap());
+    // Compare resolved paths: macOS temp dirs live behind the /var -> /private/var link.
+    let printed = std::fs::canonicalize(stdout(&o).trim()).unwrap();
+    assert_eq!(
+        printed,
+        std::fs::canonicalize(d.path().join("f.zip")).unwrap()
+    );
 }
 
 #[test]
