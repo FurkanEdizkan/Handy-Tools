@@ -1,126 +1,96 @@
 # Command reference
 
-Everything below works two ways: through `handy` (the friendly front door)
-or by calling the underlying binary directly. Pick whichever you like.
-
-For an architectural overview of how the front door re-execs into each
-backend, see [docs/ARCHITECTURE.md](ARCHITECTURE.md).
-
-## Desktop app
-
-```sh
-handy                                  # ↔ htools-gui
 ```
-
-Bare `handy` launches the desktop app (Wails, linux/amd64). On platforms
-without the desktop build it prints a friendly note.
-
-## Images
-
-```sh
-# Image conversion (single source, single output file):
-handy convert photo.png --format jpeg --quality 80 --out photo.jpg
-# ↔ htools convert photo.png --format jpeg --quality 80 --out photo.jpg
-
-# Batch convert into a directory:
-handy convert a.png b.png c.png --format webp --out ./converted
-```
-
-## Archives
-
-```sh
-# Pack a zip:
-handy pack ./project --format zip --output project.zip
-
-# Extract any archive (zip / tar.gz / 7z / rar / …):
-handy extract bundle.tar.gz --out ./extracted
-
-# Inspect first (good for multi-part RAR / 7z):
-handy inspect bundle.part1.rar
-```
-
-## PDFs
-
-```sh
-handy pdf merge a.pdf b.pdf --out merged.pdf
-handy pdf split big.pdf --pages 1-20 --out ./parts
-handy pdf render report.pdf --pages 1-3 --dpi 200 --out ./pages
-handy pdf text report.pdf --layout --out report.txt
-```
-
-## Integrity & rename
-
-```sh
-# Hash a tree:
-handy hash *.tar.gz --algo sha256
-
-# Verify a manifest:
-handy hash --check checksums.txt
-
-# Compare two trees:
-handy diff-tree ./before ./after --by mtime
-
-# Regex rename inside a directory (dry-run first to see the plan):
-handy rename ./photos --pattern '\.jpeg$' --replace '.jpg' --dry-run
-handy rename ./photos --pattern '\.jpeg$' --replace '.jpg'
-
-# Preflight + abort on any unreadable/missing source or unwritable target:
-handy rename --strict --pattern '\.JPG$' --replace '.jpg' /photos
-handy hash   --strict /backup/*
-
-# All-or-nothing rename: stop on first failure and undo every move so far.
-handy rename --rollback-on-error --pattern 'IMG_(\d+)\.JPG' --replace 'photo-$1.jpg' /photos
-
-# Strip metadata with rollback (in-place + .handy-bak snapshots):
-handy strip-meta --in-place --rollback-on-error /photos/*.jpg
-```
-
-See [FAILURE_HANDLING.md](FAILURE_HANDLING.md) for the full contract:
-when a batch partially fails, the terminal Progress event carries a
-structured `failures` list (visible in `--json`, MCP `structuredContent`,
-and HTTP SSE), and the exit code reflects the unanimous failure code
-(`PERMISSION_DENIED` and `NOT_FOUND` both exit 2; `BAD_REQUEST`,
-`UNSUPPORTED_INPUT`, `MISSING_BINARY` exit 1).
-
-## Service mode
-
-```sh
-# Run the gRPC + HTTP/SSE server + embedded web UI:
-handy serve --listen :7777 --allow-roots /srv/uploads,/srv/output
-# ↔ htoolsd --listen :7777 --allow-roots /srv/uploads,/srv/output
-
-# MCP server (wire it into Claude Code / Cursor / Claude Desktop):
-handy mcp                              # ↔ htools-mcp
-
-# Probe the running gRPC service with grpcurl:
-grpcurl -plaintext localhost:7777 list
-grpcurl -plaintext localhost:7777 \
-  handytools.v1.ArchiveService/Inspect \
-  <<<'{"source":{"path":"/srv/uploads/foo.7z.001"}}'
-```
-
-`handy serve` (and `htoolsd`) refuses to start without `--allow-roots`
-(or `server.allow_roots` in [config](CONFIG.md)). Every `FileRef.path`
-is run through `Options.CheckPath` before any tool is called — paths
-outside an allow-root, or that try to escape via `..`, are rejected.
-
-## Diagnostics & version
-
-```sh
-# Doctor: which optional tools are present, and what each one unlocks
+handy                         file browser (when stdin and stdout are a terminal)
+handy <archive> [options]     extract (same as `handy x`)
+handy <folder>  [options]     compress (same as `handy c`)
+handy x|extract  <archive>    [-o DIR] [--password PW] [--overwrite]
+handy c|compress <path>...    [-o FILE] [-f FORMAT] [-l 1-9] [--overwrite]
+handy ls|list    <archive>    [--password PW] [--limit N]
 handy doctor
-
-# Version: semver, short commit, build date, GOOS/GOARCH
-handy --version
-
-# Help:
-handy --help
+handy tui [DIR]
+handy mcp [--allow-roots DIR[,DIR...]]
+handy version | help
 ```
 
-## Common flags
+Common options: `--json` (one JSON object on stdout), `-q/--quiet` (no
+progress line or warnings). Options may come before or after paths.
 
-Every subcommand accepts:
+## Extract
 
-- `--quiet` — suppress per-event progress lines.
-- `--json`  — emit one JSON object per progress event on stdout (good
-  for piping into other tooling).
+```sh
+handy x photos.tar.zst           # → ./photos/ next to the archive
+handy x release.zip -o build/    # into build/ (created if needed)
+handy x secret.7z --password pw
+handy x set.part1.rar            # multi-part RAR: point at the first volume
+```
+
+- Without `-o`, a multi-entry archive becomes `<stem>/` beside it. If the
+  archive holds a single top-level entry (`proj/`), that entry is placed
+  directly (`proj/`, not `proj/proj/`). Existing names are never reused:
+  `photos-1/`, `photos-2/` … The run is staged in a hidden
+  `.<archive>.handy-partial-*` directory and moved into place only on success.
+- With `-o DIR`, files land straight in DIR; an existing file fails the run
+  unless `--overwrite` is given (folders merge).
+- A bare stream (`notes.txt.gz`) becomes `notes.txt`.
+- Formats are detected by extension, then by content.
+- Missing volumes of a multi-part set are reported before anything runs.
+
+## Compress
+
+```sh
+handy c photos                       # → photos.tar.zst (Linux), .tar.gz (macOS), .zip (Windows)
+handy c big.log                      # → big.log.zst (single file: bare stream)
+handy c src docs -o release.tar.xz   # format from the extension
+handy c data -o data.7z -l 9         # 1 = fastest, 9 = smallest
+handy c data -f zip                  # → data.zip
+```
+
+Output formats: `tar.zst`, `tar.gz`, `tar.xz`, `tar.bz2`, `tar`, `zip`, `7z`,
+and for a single file `zst`, `gz`, `xz`, `bz2`. `-f` overrides the extension.
+An existing output gets a free name (`out-1.zip`) unless `--overwrite`.
+Folders keep empty directories, permissions and modification times; symlinks
+are stored as links (7z skips them); FIFOs and devices are skipped.
+
+## List
+
+```sh
+handy ls release.tar.xz
+handy ls big.zip --json --limit 50
+```
+
+Zip and 7z read their index instantly; tarballs are decompressed and scanned
+(nothing is written). Listing RAR and split 7z isn't supported.
+
+## Doctor
+
+Shows the version and whether `unrar` and `7z` are installed (needed only for
+`.rar` and split `.7z.001`), with an install command for your OS.
+
+## Progress, cancellation, output
+
+- On a terminal, stderr shows `percent  done/total  speed  ETA  entry`.
+- Ctrl-C (or SIGTERM) cancels: staging dirs and `.partial` files are removed
+  and the exit code is 2 (`ABORTED`). A second Ctrl-C quits immediately.
+- Stdout carries only the result: the absolute output path, or with `--json`:
+
+```json
+{"ok":true,"action":"extract","source":"photos.tar.zst","output":"/home/me/photos","format":"tar.zst","entries":412,"elapsed_ms":930,"warnings":[]}
+{"ok":false,"error":{"code":"NOT_FOUND","message":"nope.zip: No such file or directory (os error 2)","detail":null}}
+```
+
+Exit codes: 0 success; 1 the request was wrong (`UNSUPPORTED_INPUT`,
+`BAD_REQUEST`, `MISSING_BINARY`); 2 it failed while running (`IO_ERROR`,
+`PERMISSION_DENIED`, `NOT_FOUND`, `ABORTED`).
+
+## File browser (TUI)
+
+`handy` (or `handy tui DIR`): ↑/↓ or j/k move, Enter opens a folder or
+extracts an archive, ← or Backspace goes up, space marks, `c` compresses the
+marked items (or the selected one) — type a name, Tab cycles the format —
+`r` refreshes, `q` quits. During a job, Esc cancels.
+
+## MCP
+
+`handy mcp` serves the same operations over the Model Context Protocol on
+stdio. See [AGENTS.md](../AGENTS.md).

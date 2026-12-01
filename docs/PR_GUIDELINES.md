@@ -12,39 +12,38 @@ will use it during review.
 ## Title & description
 
 - [ ] PR title follows [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
-  Example: `feat(archive): detect multi-part RAR volumes`.
+  Example: `feat(engine): detect multi-part RAR volumes`.
 - [ ] Description explains **what** changed and **why**, not just the diff.
 - [ ] Linked issue if one exists (`Closes #123`).
 
 ## Scope
 
 - [ ] One logical change per PR. Don't bundle unrelated refactors.
-- [ ] Public API changes (proto, tool package signatures) are called out
-  explicitly in the description.
+- [ ] Changes to the CLI flags, `--json` output, error codes or MCP tools are
+  called out explicitly in the description (agents depend on them).
 - [ ] Breaking changes use `!` in the title and a `BREAKING CHANGE:` footer.
 
 ## Code
 
-- [ ] Follows the architecture: tool logic lives in `internal/tools/<x>/`, the
-  CLI, gRPC server, and HTTP transport are thin layers on top.
-- [ ] No tool logic in `cmd/htools/`, `internal/server/`, or `internal/api/http/`.
-- [ ] No new direct dependencies without a one-line justification in the PR.
-- [ ] System binaries (`unrar`, `7z`, `pdftoppm`, etc.) are detected at runtime
-  and produce a clear error when missing — never panic.
+- [ ] Archive logic lives in the engine modules (`src/format.rs`, `codec.rs`,
+  `extract.rs`, `compress.rs`, `list.rs`, `external.rs`); `main.rs`, `tui.rs`
+  and `mcp.rs` only parse input and present results.
+- [ ] No new dependency without a one-line justification in the PR, a NOTICE
+  entry, and a license `cargo deny check` accepts.
+- [ ] External binaries (`unrar`, `7z`) are found at runtime and a missing one
+  is a `MISSING_BINARY` error with an install hint — never a panic.
 
 ## Tests
 
-- [ ] New behavior has unit tests next to the code.
-- [ ] Tool changes include small fixtures under `testdata/`.
-- [ ] `make lint test` passes locally.
+- [ ] New behaviour has tests: unit tests next to the code or integration
+  tests under `tests/` (archives are built at runtime, no binary fixtures).
+- [ ] `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` passes locally.
 
 ## Docs
 
-- [ ] README updated if user-facing behavior or system deps changed.
-- [ ] `htools doctor` output reflects any new optional system tool.
-- [ ] If a new tool was added, `docs/ARCHITECTURE.md` mentions it.
-- [ ] If a new top-level CLI subcommand was added, the `usage` string in
-      [cmd/htools/usage.go](../cmd/htools/usage.go) lists it.
+- [ ] README / [docs/CLI.md](CLI.md) updated if user-facing behaviour changed.
+- [ ] [AGENTS.md](../AGENTS.md) and [skills/handy/SKILL.md](../skills/handy/SKILL.md)
+  updated if the CLI, JSON output, error codes or MCP tools changed.
 
 ## CI
 
@@ -68,9 +67,9 @@ checked in to the repo without admin-scoped API tokens):
 - [ ] **Require a pull request before merging.**
 - [ ] **Require status checks to pass before merging.** Add as required checks
   (use the check *display names*, not the job ids):
-  - `Lint (Go)`, `Lint (proto)`
-  - `Web (Svelte / Vite)`
-  - `Test + fuzz (fast lane, Linux)`
+  - `Lint (Rust)`
+  - `Test (ubuntu-latest)`, `Test (macos-latest)`, `Test (windows-latest)`
+  - `Deny`
   - `Build`
   - `Validate PR title` (from the commitlint workflow)
 - [ ] **Allowed merge methods: Merge commit only** — disable Squash and

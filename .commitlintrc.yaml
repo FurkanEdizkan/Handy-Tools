@@ -16,39 +16,19 @@ rules:
       - ci
       - chore
       - revert
-  # Warning-level only: an unlisted scope doesn't block a PR, it just nudges
-  # toward the shared vocabulary. Keep in sync with CONTRIBUTING.md.
   scope-enum:
     - 1
     - always
-    - - image
-      - archive
-      - pdf
-      - hash
-      - rename
-      - difftree
-      - stripmeta
-      - tools
-      - progress
+    - - engine
       - cli
-      - handy
-      - server
-      - api
+      - tui
       - mcp
-      - queue
-      - proto
-      - config
-      - web
-      - gui
+      - skill
       - install
-      - buildinfo
-      - build
       - ci
       - release
       - deps
       - docs
-      - test
-      - lint
   subject-case:
     - 2
     - never

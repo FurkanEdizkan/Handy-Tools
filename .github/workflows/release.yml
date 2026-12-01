@@ -28,44 +28,14 @@ permissions:
 jobs:
   goreleaser:
     name: GoReleaser
-    # Pinned to 22.04 because it ships *both* libwebkit2gtk-4.0-dev and
-    # libwebkit2gtk-4.1-dev in main repos. We build htools-gui twice —
-    # once per ABI — so users on Ubuntu 22.04 / Debian 12 (webkit-4.0
-    # only) and users on Ubuntu 24.04+ (webkit-4.1 only) both get a
-    # runnable binary. install.sh ldconfig-probes and picks the matching
-    # tarball.
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          # Check out the tag, not main — so {{ .Version }} resolves to
-          # the calver value and the binary embeds the right ldflag.
+          # Check out the tag, not main, so {{ .Version }} is the calver value
+          # baked into the binary via HANDY_VERSION.
           ref: ${{ inputs.tag }}
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26"
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Wails system deps (htools-gui CGO build, both webkit ABIs)
-        # 22.04 ships both 4.0 and 4.1 dev headers in main; installing both
-        # lets GoReleaser produce two htools-gui binaries — one per ABI —
-        # so end users on either Ubuntu 22.04 (4.0 only) or 24.04+ (4.1
-        # only) get a runnable binary.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libwebkit2gtk-4.0-dev libwebkit2gtk-4.1-dev
 
       - name: Verify tag is on main
         shell: bash
@@ -75,6 +45,22 @@ jobs:
             echo "::error::release tags must be pushed from main; $GITHUB_SHA is not an ancestor of origin/main" >&2
             exit 1
           fi
+
+      - name: Rust toolchain and cross targets
+        # rust-toolchain.toml pins the compiler; `rustup show` installs it.
+        run: |
+          rustup show active-toolchain
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+            x86_64-apple-darwin aarch64-apple-darwin \
+            x86_64-pc-windows-gnu
+
+      - name: cargo-zigbuild + zig (cross linker)
+        # A venv sidesteps PEP 668 on Ubuntu 24.04 runners. If zig ever breaks
+        # the darwin link, run this job on macos-latest instead.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.24.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
 
       - uses: goreleaser/goreleaser-action@v7
         with:

@@ -1,71 +1,47 @@
 version: 2
 updates:
-  # Go module dependencies. Grouped so weekly updates produce a small number
-  # of related PRs (one for grpc/proto, one for golang.org/x, etc.) instead of
-  # one PR per package.
-  #
-  # commit-message: `include: scope` appends "(deps)" to the prefix, so the
-  # prefix is the bare type — "chore" yields "chore(deps): …". A prefix of
-  # "chore(deps)" would double it up as "chore(deps)(deps): …".
-  - package-ecosystem: gomod
+  # Rust crates, grouped so weekly updates arrive as a few related PRs.
+  - package-ecosystem: cargo
     directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
     target-branch: test
+    # `include: scope` appends "(deps)", so the prefix is the bare type.
     commit-message:
       prefix: "chore"
       include: scope
     labels:
       - dependencies
-      - go
+      - rust
     ignore:
-      # grpc v1.84.0 lacks the fix for GO-2026-6443 (server panic on missing
-      # :authority / Host), which landed in v1.83.2 — hence the pin at
-      # v1.83.2. Only the exact release is skipped, so a fixed v1.84.x patch
-      # is still proposed. Drop this entry once go.mod is past v1.84.0.
-      - dependency-name: "google.golang.org/grpc"
-        versions: ["1.84.0"]
+      # ctrlc 3.5 links Apple frameworks via dispatch2/objc2, which the zig
+      # cross-build for macOS can't provide. Stay on 3.4.x.
+      - dependency-name: "ctrlc"
+        versions: [">=3.5"]
     groups:
-      grpc:
+      codecs:
         patterns:
-          - "google.golang.org/grpc*"
-          - "google.golang.org/protobuf*"
-          - "google.golang.org/genproto*"
-      goimage:
+          - "bzip2"
+          - "flate2"
+          - "gzp"
+          - "lzma-rust2"
+          - "sevenz-rust2"
+          - "tar"
+          - "zip"
+          - "zstd"
+      tui:
         patterns:
-          - "golang.org/x/image*"
-          - "golang.org/x/text*"
-      goother:
+          - "ratatui*"
+          - "crossterm"
+      mcp:
         patterns:
-          - "golang.org/x/*"
-        exclude-patterns:
-          - "golang.org/x/image*"
-          - "golang.org/x/text*"
+          - "rmcp"
+          - "tokio"
+          - "schemars"
+          - "serde*"
 
-  # The Svelte frontend in web/ (embedded by htoolsd and htools-gui). Minor
-  # and patch bumps land as one grouped PR; majors (e.g. tailwindcss 3 -> 4)
-  # arrive individually so each migration can be judged on its own.
-  - package-ecosystem: npm
-    directory: "/web"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    target-branch: test
-    commit-message:
-      prefix: "chore"
-      include: scope
-    labels:
-      - dependencies
-      - area/web
-    groups:
-      web:
-        update-types:
-          - minor
-          - patch
-
-  # GitHub Actions used in our workflows. Grouped by publisher so action bumps
-  # land as a small handful of PRs instead of one-per-action.
+  # GitHub Actions used in our workflows, grouped by publisher.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
@@ -82,12 +58,10 @@ updates:
       actions-core:
         patterns:
           - "actions/*"
-      buf:
+      rust:
         patterns:
-          - "bufbuild/*"
-      golangci:
-        patterns:
-          - "golangci/*"
+          - "Swatinem/*"
+          - "EmbarkStudios/*"
       goreleaser:
         patterns:
           - "goreleaser/*"

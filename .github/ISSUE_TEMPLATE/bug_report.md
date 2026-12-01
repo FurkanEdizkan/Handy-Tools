@@ -19,10 +19,10 @@ labels: bug
 
 ## Environment
 
-- Handy Tools version / commit:
+- `handy version`:
 - OS + version:
-- Go version (`go version`):
-- Output of `htools doctor`:
+- Output of `handy doctor`:
+- Command you ran (with `--json` if possible):
 
 ## Logs / screenshots
 

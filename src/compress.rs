@@ -1,0 +1,535 @@
+//! Atomic compression: everything is written to a hidden `.partial` temp file next to the
+//! output and renamed into place only on success, so a failed or cancelled run never
+//! leaves a half-written archive.
+
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tempfile::NamedTempFile;
+
+use crate::codec::{Encoder, threads};
+use crate::format::{self, Format};
+use crate::{Code, CountingReader, Error, Progress, Result};
+
+const WRITE_BUF: usize = 1 << 20;
+
+#[derive(Debug, Clone, Default)]
+pub struct CompressRequest {
+    pub sources: Vec<PathBuf>,
+    /// Output file. `None` = `<first source name>.<default ext>` next to the first source.
+    pub output: Option<PathBuf>,
+    /// Explicit format; otherwise taken from the output name, else the OS default.
+    pub format: Option<Format>,
+    /// 1 (fastest) – 9 (smallest); `None` = codec default.
+    pub level: Option<u32>,
+    /// Replace an existing output. Otherwise a free name is picked (`x-1.tar.zst`).
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub format: Format,
+    pub output: PathBuf,
+    pub entries: u64,
+    /// Size of the written archive.
+    pub bytes: u64,
+}
+
+pub fn compress(req: &CompressRequest, p: &Arc<Progress>) -> Result<Outcome> {
+    run(req, p).map_err(|e| {
+        if p.is_cancelled() {
+            Error::new(Code::Aborted, "cancelled")
+        } else {
+            e
+        }
+    })
+}
+
+enum Kind {
+    File(u64),
+    Dir,
+    Link(PathBuf),
+}
+
+struct Entry {
+    abs: PathBuf,
+    /// Archive name, `/`-separated.
+    name: String,
+    kind: Kind,
+    meta: fs::Metadata,
+}
+
+fn run(req: &CompressRequest, p: &Arc<Progress>) -> Result<Outcome> {
+    let first = req
+        .sources
+        .first()
+        .ok_or_else(|| Error::new(Code::BadRequest, "nothing to compress"))?;
+    let first_meta = fs::metadata(first).map_err(|e| Error::io(first.display(), e))?;
+    let single_file = req.sources.len() == 1 && first_meta.is_file();
+
+    let format = match (req.format, &req.output) {
+        (Some(f), _) => f,
+        (None, Some(out)) => out.to_str().and_then(format::from_ext).ok_or_else(|| {
+            Error::new(
+                Code::BadRequest,
+                format!("can't tell the format from {:?}", out.display().to_string()),
+            )
+            .with_detail("use a known extension (.tar.zst, .zip, .7z, ...) or --format")
+        })?,
+        (None, None) => format::default_format(single_file),
+    };
+    match format {
+        Format::Rar => {
+            return Err(Error::new(
+                Code::UnsupportedInput,
+                "RAR archives can't be written; use zip or 7z",
+            ));
+        }
+        Format::Stream(_) if !single_file => {
+            return Err(Error::new(
+                Code::BadRequest,
+                format!("a {} stream holds exactly one file", format.ext()),
+            )
+            .with_detail(format!(
+                "use .tar{} for folders or several files",
+                format.ext()
+            )));
+        }
+        _ => {}
+    }
+    let output = match &req.output {
+        Some(o) => o.clone(),
+        None => default_output(first, format),
+    };
+
+    let entries = gather(&req.sources, p)?;
+    let total: u64 = entries
+        .iter()
+        .map(|e| if let Kind::File(n) = e.kind { n } else { 0 })
+        .sum();
+    p.total.store(total, Ordering::Relaxed);
+
+    let dir = match output.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    fs::create_dir_all(&dir).map_err(|e| Error::io(dir.display(), e))?;
+    let prefix = format!(".{}.", file_name(&output));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).suffix(".partial");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666)); // umask then applies
+    }
+    let tmp = builder
+        .tempfile_in(&dir)
+        .map_err(|e| Error::io(dir.display(), e))?;
+    let out = tmp
+        .as_file()
+        .try_clone()
+        .map_err(|e| Error::io(tmp.path().display(), e))?;
+    let out = BufWriter::with_capacity(WRITE_BUF, out);
+
+    let io_err = |e: io::Error| Error::io(output.display(), e);
+    match format {
+        Format::Tar(codec) => {
+            let enc = Encoder::new(codec, out, req.level).map_err(io_err)?;
+            let enc = write_tar(enc, &entries, p)?;
+            enc.finish().and_then(flush).map_err(io_err)?;
+        }
+        Format::Stream(codec) => {
+            let mut enc = Encoder::new(codec, out, req.level).map_err(io_err)?;
+            let e = &entries[0];
+            copy_file(e, &mut enc, p)?;
+            enc.finish().and_then(flush).map_err(io_err)?;
+        }
+        Format::Zip => write_zip(out, &entries, req.level, p)?,
+        Format::SevenZ => write_7z(out, &entries, req.level, p)?,
+        Format::Rar => unreachable!("rejected above"),
+    }
+
+    let bytes = tmp.as_file().metadata().map(|m| m.len()).unwrap_or(0);
+    let output = persist(tmp, &output, req.overwrite)?;
+    Ok(Outcome {
+        format,
+        output,
+        entries: p.entries.load(Ordering::Relaxed),
+        bytes,
+    })
+}
+
+fn flush(mut w: BufWriter<File>) -> io::Result<()> {
+    w.flush()?;
+    w.into_inner().map_err(|e| e.into_error())?.sync_all()
+}
+
+/// `<name>.<ext>` next to `src`; a source with no usable name (like `/`) becomes `archive`.
+pub fn default_output(src: &Path, format: Format) -> PathBuf {
+    let abs = std::path::absolute(src).unwrap_or_else(|_| src.to_path_buf());
+    let name = abs
+        .file_name()
+        .map_or_else(|| "archive".into(), |n| n.to_string_lossy().into_owned());
+    let dir = abs.parent().map_or_else(|| abs.clone(), Path::to_path_buf);
+    dir.join(format!("{name}{}", format.ext()))
+}
+
+/// Rename the finished temp file into place. Without `overwrite`, take the first free
+/// candidate name; `persist_noclobber` makes the "is it free?" check atomic.
+fn persist(mut tmp: NamedTempFile, output: &Path, overwrite: bool) -> Result<PathBuf> {
+    if overwrite {
+        tmp.persist(output)
+            .map_err(|e| Error::io(output.display(), e.error))?;
+        return Ok(output.to_path_buf());
+    }
+    for candidate in format::candidates(output) {
+        match tmp.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(candidate),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => tmp = e.file,
+            Err(e) => return Err(Error::io(candidate.display(), e.error)),
+        }
+    }
+    Err(Error::new(
+        Code::IoError,
+        format!("no free name next to {}", output.display()),
+    ))
+}
+
+/// Collect everything to pack, sorted for reproducible archives. Top-level sources are
+/// followed if they are symlinks; links inside folders are stored as links.
+fn gather(sources: &[PathBuf], p: &Progress) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    let mut special = 0u64;
+    for src in sources {
+        let meta = fs::metadata(src).map_err(|e| Error::io(src.display(), e))?;
+        let abs = std::path::absolute(src).unwrap_or_else(|_| src.clone());
+        let name = abs
+            .file_name()
+            .map_or_else(|| "archive".into(), |n| n.to_string_lossy().into_owned());
+        if meta.is_dir() {
+            out.push(Entry {
+                abs: src.clone(),
+                name: name.clone(),
+                kind: Kind::Dir,
+                meta,
+            });
+            walk(src, &name, &mut out, &mut special)?;
+        } else if meta.is_file() {
+            out.push(Entry {
+                abs: src.clone(),
+                name,
+                kind: Kind::File(meta.len()),
+                meta,
+            });
+        } else {
+            special += 1;
+        }
+    }
+    if special > 0 {
+        p.warn(format!("skipped {special} device/FIFO/socket file(s)"));
+    }
+    Ok(out)
+}
+
+fn walk(dir: &Path, prefix: &str, out: &mut Vec<Entry>, special: &mut u64) -> Result<()> {
+    let mut children: Vec<_> = fs::read_dir(dir)
+        .and_then(|rd| rd.collect::<io::Result<Vec<_>>>())
+        .map_err(|e| Error::io(dir.display(), e))?;
+    children.sort_by_key(|c| c.file_name());
+    for c in children {
+        let abs = c.path();
+        let meta = fs::symlink_metadata(&abs).map_err(|e| Error::io(abs.display(), e))?;
+        let name = format!("{prefix}/{}", c.file_name().to_string_lossy());
+        let ft = meta.file_type();
+        let kind = if ft.is_dir() {
+            Kind::Dir
+        } else if ft.is_file() {
+            Kind::File(meta.len())
+        } else if ft.is_symlink() {
+            Kind::Link(fs::read_link(&abs).map_err(|e| Error::io(abs.display(), e))?)
+        } else {
+            *special += 1; // FIFOs would block forever on open
+            continue;
+        };
+        let is_dir = matches!(kind, Kind::Dir);
+        out.push(Entry {
+            abs: abs.clone(),
+            name: name.clone(),
+            kind,
+            meta,
+        });
+        if is_dir {
+            walk(&abs, &name, out, special)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(e: &Entry, w: &mut dyn Write, p: &Arc<Progress>) -> Result<()> {
+    p.check()?;
+    p.set_item(&e.name);
+    let f = File::open(&e.abs).map_err(|err| Error::io(e.abs.display(), err))?;
+    io::copy(&mut CountingReader::new(f, p.clone()), w)
+        .map_err(|err| Error::io(e.abs.display(), err))?;
+    p.entries.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+fn write_tar<W: Write>(w: W, entries: &[Entry], p: &Arc<Progress>) -> Result<W> {
+    let mut b = tar::Builder::new(w);
+    let io_err = |name: &str, e| Error::io(name, e);
+    for e in entries {
+        p.check()?;
+        let mut h = tar::Header::new_gnu();
+        h.set_metadata_in_mode(&e.meta, tar::HeaderMode::Complete);
+        match &e.kind {
+            Kind::Dir => {
+                h.set_entry_type(tar::EntryType::Directory);
+                h.set_size(0);
+                b.append_data(&mut h, format!("{}/", e.name), io::empty())
+                    .map_err(|err| io_err(&e.name, err))?;
+            }
+            Kind::Link(target) => {
+                h.set_entry_type(tar::EntryType::Symlink);
+                h.set_size(0);
+                b.append_link(&mut h, &e.name, target)
+                    .map_err(|err| io_err(&e.name, err))?;
+            }
+            Kind::File(len) => {
+                h.set_entry_type(tar::EntryType::Regular);
+                h.set_size(*len);
+                p.set_item(&e.name);
+                let f = File::open(&e.abs).map_err(|err| Error::io(e.abs.display(), err))?;
+                // If the file grows while we pack it, tar would write a corrupt entry;
+                // cap the read at the size recorded in the header.
+                let r = io::Read::take(CountingReader::new(f, p.clone()), *len);
+                b.append_data(&mut h, &e.name, r)
+                    .map_err(|err| io_err(&e.name, err))?;
+                p.entries.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    b.into_inner().map_err(|e| Error::io("tar", e))
+}
+
+fn write_zip(
+    out: BufWriter<File>,
+    entries: &[Entry],
+    level: Option<u32>,
+    p: &Arc<Progress>,
+) -> Result<()> {
+    use zip::write::SimpleFileOptions;
+    let mut z = zip::ZipWriter::new(out);
+    let zip_err =
+        |name: &str, e: zip::result::ZipError| Error::new(Code::IoError, format!("{name}: {e}"));
+    for e in entries {
+        p.check()?;
+        let mut opts = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_level(level.map(i64::from));
+        if let Some(t) = e.meta.modified().ok().and_then(dos_time) {
+            opts = opts.last_modified_time(t);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            opts = opts.unix_permissions(e.meta.permissions().mode() & 0o777);
+        }
+        match &e.kind {
+            Kind::Dir => z
+                .add_directory(format!("{}/", e.name), opts)
+                .map_err(|err| zip_err(&e.name, err))?,
+            Kind::Link(target) => z
+                .add_symlink(&e.name, target.to_string_lossy(), opts)
+                .map_err(|err| zip_err(&e.name, err))?,
+            Kind::File(len) => {
+                z.start_file(&e.name, opts.large_file(*len >= u64::from(u32::MAX)))
+                    .map_err(|err| zip_err(&e.name, err))?;
+                copy_file(e, &mut z, p)?;
+            }
+        }
+    }
+    let out = z.finish().map_err(|err| zip_err("zip", err))?;
+    flush(out).map_err(|e| Error::io("zip", e))
+}
+
+fn write_7z(
+    out: BufWriter<File>,
+    entries: &[Entry],
+    level: Option<u32>,
+    p: &Arc<Progress>,
+) -> Result<()> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, encoder_options::Lzma2Options};
+    let sz_err = |e: sevenz_rust2::Error| Error::new(Code::IoError, format!("7z: {e}"));
+    let mut w = ArchiveWriter::new(out).map_err(sz_err)?;
+    let lvl = level.unwrap_or(6);
+    // Independent 64 MiB chunks let LZMA2 use every core at a small ratio cost.
+    w.set_content_methods(vec![
+        Lzma2Options::from_level_mt(lvl, threads(), 64 << 20).into(),
+    ]);
+    // Solid blocks: one LZMA2 stream over many files. Pushing files one by one
+    // restarts the encoder per entry, which on a tree of small files is ~100x slower.
+    const MAX_BLOCK: u64 = 4 << 30;
+    let mut links = 0u64;
+    let mut block: Vec<ArchiveEntry> = Vec::new();
+    let mut readers: Vec<sevenz_rust2::SourceReader<LazyFile>> = Vec::new();
+    let mut block_size = 0u64;
+    let push_block = |w: &mut ArchiveWriter<_>,
+                      block: &mut Vec<ArchiveEntry>,
+                      readers: &mut Vec<_>,
+                      size: &mut u64|
+     -> Result<()> {
+        if !block.is_empty() {
+            w.push_archive_entries(std::mem::take(block), std::mem::take(readers))
+                .map_err(sz_err)?;
+            *size = 0;
+        }
+        Ok(())
+    };
+    for e in entries {
+        p.check()?;
+        match &e.kind {
+            Kind::Dir => {
+                w.push_archive_entry::<io::Empty>(
+                    ArchiveEntry::from_path(&e.abs, e.name.clone()),
+                    None,
+                )
+                .map_err(sz_err)?;
+            }
+            // ponytail: 7z links are skipped; store them as S_IFLNK entries if anyone needs them.
+            Kind::Link(_) => links += 1,
+            Kind::File(len) => {
+                if block_size + len > MAX_BLOCK {
+                    push_block(&mut w, &mut block, &mut readers, &mut block_size)?;
+                }
+                block_size += len;
+                block.push(ArchiveEntry::from_path(&e.abs, e.name.clone()));
+                readers.push(
+                    LazyFile {
+                        path: e.abs.clone(),
+                        name: e.name.clone(),
+                        file: None,
+                        done: false,
+                        p: p.clone(),
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+    push_block(&mut w, &mut block, &mut readers, &mut block_size)?;
+    if links > 0 {
+        p.warn(format!(
+            "skipped {links} symbolic link(s): 7z output stores files and folders only"
+        ));
+    }
+    let out = w.finish().map_err(|e| Error::io("7z", e))?;
+    flush(out).map_err(|e| Error::io("7z", e))
+}
+
+/// Opens its file on first read and closes it at EOF, so a solid block over 100k files
+/// never holds 100k descriptors. Counts bytes for progress and honours cancel.
+struct LazyFile {
+    path: PathBuf,
+    name: String,
+    file: Option<File>,
+    done: bool,
+    p: Arc<Progress>,
+}
+
+impl io::Read for LazyFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.done {
+            return Ok(0);
+        }
+        if self.p.is_cancelled() {
+            return Err(crate::cancelled_error());
+        }
+        if self.file.is_none() {
+            self.p.set_item(&self.name);
+            self.file = Some(File::open(&self.path)?);
+        }
+        let n = self.file.as_mut().map_or(Ok(0), |f| f.read(buf))?;
+        if n == 0 {
+            self.done = true;
+            self.file = None;
+            self.p.entries.fetch_add(1, Ordering::Relaxed);
+        }
+        self.p.add(n as u64);
+        Ok(n)
+    }
+}
+
+/// SystemTime → zip's DOS date/time (UTC; DOS covers 1980–2107).
+fn dos_time(t: SystemTime) -> Option<zip::DateTime> {
+    let secs = t.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // civil_from_days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    zip::DateTime::from_date_and_time(
+        u16::try_from(year).ok()?,
+        month as u8,
+        day as u8,
+        (rem / 3600) as u8,
+        (rem % 3600 / 60) as u8,
+        (rem % 60) as u8,
+    )
+    .ok()
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn dos_time_round_trip() {
+        let t = UNIX_EPOCH + Duration::from_secs(1_709_214_330); // 2024-02-29 13:45:30
+        let d = dos_time(t).unwrap();
+        assert_eq!(
+            (
+                d.year(),
+                d.month(),
+                d.day(),
+                d.hour(),
+                d.minute(),
+                d.second()
+            ),
+            (2024, 2, 29, 13, 45, 30)
+        );
+        assert!(dos_time(UNIX_EPOCH).is_none(), "1970 predates DOS time");
+    }
+
+    #[test]
+    fn default_output_names() {
+        let fmt = Format::Tar(crate::format::Codec::Zst);
+        // absolute() so "/" gains the current drive on Windows.
+        let abs = |p| std::path::absolute(p).unwrap();
+        assert_eq!(
+            default_output(Path::new("/data/photos"), fmt),
+            abs("/data").join("photos.tar.zst")
+        );
+        assert_eq!(
+            default_output(Path::new("/"), fmt),
+            abs("/").join("archive.tar.zst")
+        );
+    }
+}

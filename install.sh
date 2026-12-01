@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
 # Handy Tools installer — downloads the latest (or pinned) release from GitHub,
-# verifies the checksum, drops `handy` + `htools` + `htoolsd` + `htools-mcp`
-# into an install dir, and optionally installs the small set of optional
-# system tools Handy Tools uses.
+# verifies the checksum, puts the single `handy` binary into an install dir,
+# installs the Claude agent skill when Claude is set up, and lists the optional
+# system tools (unrar, 7z) for the few formats that need them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/FurkanEdizkan/Handy-Tools/main/install.sh | sh
 #
@@ -10,33 +10,36 @@
 #   curl -fsSL https://raw.githubusercontent.com/FurkanEdizkan/Handy-Tools/main/install.sh | sh -s -- --uninstall
 #
 # Knobs (env or flag):
-#   HANDY_TOOLS_VERSION=0.2.0          # pin a specific version (default: latest)
-#   HANDY_TOOLS_INSTALL_DIR=$HOME/...  # where to put binaries (default: $HOME/.local/bin)
-#   HANDY_TOOLS_INSTALL_DEPS=1         # also install optional system tools (apt/dnf/pacman/brew)
-#   HANDY_TOOLS_NO_GUI=1               # skip the desktop GUI tarball even on linux/amd64
-#   HANDY_TOOLS_UNINSTALL=1            # remove binaries + config + cache and exit
-#   NO_COLOR=1                         # disable ANSI colors
-#   --version 0.2.0 / --dir PATH / --install-deps / --no-gui / --uninstall / --yes / --no-color / --help
+#   HANDY_TOOLS_VERSION=2026.11.30-beta.1  # pin a specific version (default: latest)
+#   HANDY_TOOLS_INSTALL_DIR=$HOME/...      # where to put handy (default: $HOME/.local/bin)
+#   HANDY_TOOLS_INSTALL_DEPS=1             # also install unrar/7z (apt/dnf/pacman/brew)
+#   HANDY_TOOLS_WITH_SKILL=1               # install the agent skill even if ~/.claude doesn't exist yet
+#   HANDY_TOOLS_NO_SKILL=1                 # never install the agent skill
+#   HANDY_TOOLS_UNINSTALL=1                # remove handy (+ legacy binaries, skill, old config) and exit
+#   NO_COLOR=1                             # disable ANSI colors
+#   --version V / --dir PATH / --install-deps / --with-skill / --no-skill / --uninstall / --yes / --no-color / --help
 #
-# This script is POSIX sh. It targets Linux and macOS. Windows is not yet
-# supported.
+# This script is POSIX sh for Linux and macOS. On Windows, download the .zip
+# from the release page and put handy.exe on your PATH.
 
 set -eu
 
 REPO="FurkanEdizkan/Handy-Tools"
 PROJECT_NAME="handy-tools"
 DEFAULT_INSTALL_DIR="${HOME}/.local/bin"
+# Binaries the Go releases installed next to handy; removed on upgrade/uninstall.
+LEGACY_BINS="htools htoolsd htools-mcp htools-gui"
 
 VERSION="${HANDY_TOOLS_VERSION:-}"
 INSTALL_DIR="${HANDY_TOOLS_INSTALL_DIR:-}"
 INSTALL_DEPS="${HANDY_TOOLS_INSTALL_DEPS:-0}"
-NO_GUI="${HANDY_TOOLS_NO_GUI:-0}"
+WITH_SKILL="${HANDY_TOOLS_WITH_SKILL:-0}"
+NO_SKILL="${HANDY_TOOLS_NO_SKILL:-0}"
 UNINSTALL="${HANDY_TOOLS_UNINSTALL:-0}"
 ASSUME_YES=0
 USE_COLOR=1
 
 # ---- color helpers --------------------------------------------------------
-# Orange-and-black mascot palette; gated on TTY + NO_COLOR + TERM.
 if [ -n "${NO_COLOR:-}" ] || [ ! -t 1 ] || [ "${TERM:-dumb}" = "dumb" ]; then
   USE_COLOR=0
 fi
@@ -72,35 +75,33 @@ banner() {
 usage() {
   banner
   cat <<'EOF'
-Handy Tools installer — downloads the latest (or pinned) release from GitHub,
-verifies the checksum, drops `handy` + `htools` + `htoolsd` + `htools-mcp`
-(plus `htools-gui` on linux/amd64) into an install dir, and optionally installs the small set of optional
-system tools Handy Tools uses.
+Installs `handy`: one command to extract and compress archives, with a file
+browser (bare `handy`), an MCP server (`handy mcp`) and an agent skill.
 
   curl -fsSL https://raw.githubusercontent.com/FurkanEdizkan/Handy-Tools/main/install.sh | sh
   curl -fsSL https://raw.githubusercontent.com/FurkanEdizkan/Handy-Tools/main/install.sh | sh -s -- --uninstall
 
 Knobs (env or flag):
-  HANDY_TOOLS_VERSION=0.2.0          # pin a specific version (default: latest)
-  HANDY_TOOLS_INSTALL_DIR=$HOME/...  # where to put binaries (default: $HOME/.local/bin)
-  HANDY_TOOLS_INSTALL_DEPS=1         # also install optional system tools (apt/dnf/pacman/brew)
-  HANDY_TOOLS_NO_GUI=1               # skip the desktop GUI tarball even on linux/amd64
-  HANDY_TOOLS_UNINSTALL=1            # remove binaries + config + cache, then exit
+  HANDY_TOOLS_VERSION=V              # pin a specific version (default: latest)
+  HANDY_TOOLS_INSTALL_DIR=$HOME/...  # where to put handy (default: $HOME/.local/bin)
+  HANDY_TOOLS_INSTALL_DEPS=1         # also install unrar/7z (apt/dnf/pacman/brew)
+  HANDY_TOOLS_WITH_SKILL=1           # install the agent skill even without ~/.claude
+  HANDY_TOOLS_NO_SKILL=1             # never install the agent skill
+  HANDY_TOOLS_UNINSTALL=1            # remove everything this installer put down, then exit
   NO_COLOR=1                         # disable ANSI colors
-  --version 0.2.0 / --dir PATH / --install-deps / --no-gui / --uninstall / --yes / --no-color / --help
+  --version V / --dir PATH / --install-deps / --with-skill / --no-skill / --uninstall / --yes / --no-color / --help
 
-The desktop GUI ships only on linux/amd64 (Wails + libwebkit2gtk); on other
-platforms or with --no-gui the script installs only the four CLI binaries.
+The agent skill goes to ${CLAUDE_CONFIG_DIR:-~/.claude}/skills/handy/SKILL.md
+when that Claude directory already exists (or with --with-skill).
 
-Uninstall removes the handy, htools, htoolsd, htools-mcp, htools-gui binaries
-from the install dir (default $HOME/.local/bin or --dir), the config (the
-$HANDY_TOOLS_CONFIG file itself if set — never its directory — otherwise
-$XDG_CONFIG_HOME/handy-tools or ~/.config/handy-tools), and the cache dir
-($XDG_CACHE_HOME/handy-tools or ~/.cache/handy-tools). User-created output
-files are never touched. Prompts on the terminal before deleting unless --yes
-is set.
+Uninstall removes handy and the legacy htools, htoolsd, htools-mcp, htools-gui
+binaries from the install dir, the agent skill file, and the old Go-era config
+(the $HANDY_TOOLS_CONFIG file itself if set — never its directory — otherwise
+$XDG_CONFIG_HOME/handy-tools or ~/.config/handy-tools) and cache dir. Archives
+you created or extracted are never touched. Prompts on the terminal before
+deleting unless --yes is set.
 
-Targets Linux and macOS. Windows is not yet supported.
+Targets Linux and macOS. On Windows, download the .zip from the release page.
 EOF
   exit 0
 }
@@ -112,7 +113,9 @@ while [ $# -gt 0 ]; do
     --dir) INSTALL_DIR="$2"; shift 2 ;;
     --dir=*) INSTALL_DIR="${1#--dir=}"; shift ;;
     --install-deps) INSTALL_DEPS=1; shift ;;
-    --no-gui) NO_GUI=1; shift ;;
+    --with-skill) WITH_SKILL=1; shift ;;
+    --no-skill) NO_SKILL=1; shift ;;
+    --no-gui) shift ;; # accepted for old automation; there is no GUI anymore
     --uninstall) UNINSTALL=1; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --no-color) USE_COLOR=0; shift ;;
@@ -122,26 +125,16 @@ while [ $# -gt 0 ]; do
 done
 
 INSTALL_DIR="${INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+SKILL_FILE="$CLAUDE_DIR/skills/handy/SKILL.md"
 
 log()  { printf '%s %s\n' "$(orange '==>')" "$*"; }
 warn() { printf '%s %s\n' "$(amber 'warn:')" "$*" >&2; }
 die()  { printf '%s %s\n' "$(red 'error:')" "$*" >&2; exit 1; }
 ok()   { printf '%s %s\n' "$(green ' ok ')" "$*"; }
 
-# ldcache lists the dynamic-linker cache (`ldconfig -p`). On Debian ldconfig
-# lives in /sbin, which isn't on an unprivileged user's PATH — without the
-# fallbacks every webkit probe below reads "not installed".
-ldcache() {
-  for l in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
-    if command -v "$l" >/dev/null 2>&1; then
-      "$l" -p 2>/dev/null && return 0
-    fi
-  done
-  return 1
-}
-
-# resolve_config_path prints what uninstall removes for the config, using the
-# same lookup order as internal/config/config.go Path():
+# resolve_config_path prints the Go-era config location, using the lookup the
+# old internal/config/config.go Path() used:
 #   1. $HANDY_TOOLS_CONFIG itself if set. Only that file: it can live anywhere
 #      (~/dotfiles/handy.yaml, even $HOME/handy.yaml), so its directory is
 #      never ours to delete.
@@ -154,6 +147,14 @@ resolve_config_path() {
     printf '%s/handy-tools' "$XDG_CONFIG_HOME"
   else
     printf '%s/.config/handy-tools' "$HOME"
+  fi
+}
+
+resolve_cache_dir() {
+  if [ -n "${XDG_CACHE_HOME:-}" ]; then
+    printf '%s/handy-tools' "$XDG_CACHE_HOME"
+  else
+    printf '%s/.cache/handy-tools' "$HOME"
   fi
 }
 
@@ -193,44 +194,25 @@ confirm() {
   return 1
 }
 
-# resolve_cache_dir prints the directory Handy Tools may keep transient state
-# in. Currently nothing writes here but we clean it defensively so a future
-# cache addition has nothing stale to inherit on re-install.
-resolve_cache_dir() {
-  if [ -n "${XDG_CACHE_HOME:-}" ]; then
-    printf '%s/handy-tools' "$XDG_CACHE_HOME"
+plan_line() {
+  # $1 = path; "remove" if present, "skip" otherwise
+  if [ -e "$1" ]; then
+    printf '  %s remove %s\n' "$(dim '-')" "$1"
   else
-    printf '%s/.cache/handy-tools' "$HOME"
+    printf '  %s skip   %s %s\n' "$(dim '-')" "$1" "$(dim '(not present)')"
   fi
 }
 
-# do_uninstall removes installed binaries + config + cache and exits. It is
-# called before the network-touching install path so an uninstall never tries
-# to look up the latest release. User-created output files (./out, ./converted,
-# etc.) are never touched.
+# do_uninstall removes what this installer (or the Go-era one) put down, then
+# exits. It runs before any network access.
 do_uninstall() {
   cfg_path=$(resolve_config_path)
   cache_dir=$(resolve_cache_dir)
-  bins="$INSTALL_DIR/handy $INSTALL_DIR/htools $INSTALL_DIR/htoolsd $INSTALL_DIR/htools-mcp $INSTALL_DIR/htools-gui"
+  bins="$INSTALL_DIR/handy"
+  for b in $LEGACY_BINS; do bins="$bins $INSTALL_DIR/$b"; done
 
   log "uninstall plan"
-  for b in $bins; do
-    if [ -e "$b" ]; then
-      printf '  %s remove %s\n' "$(dim '-')" "$b"
-    else
-      printf '  %s skip   %s %s\n' "$(dim '-')" "$b" "$(dim '(not present)')"
-    fi
-  done
-  if [ -e "$cfg_path" ]; then
-    printf '  %s remove %s\n' "$(dim '-')" "$cfg_path"
-  else
-    printf '  %s skip   %s %s\n' "$(dim '-')" "$cfg_path" "$(dim '(not present)')"
-  fi
-  if [ -d "$cache_dir" ]; then
-    printf '  %s remove %s\n' "$(dim '-')" "$cache_dir"
-  else
-    printf '  %s skip   %s %s\n' "$(dim '-')" "$cache_dir" "$(dim '(not present)')"
-  fi
+  for p in $bins "$SKILL_FILE" "$cfg_path" "$cache_dir"; do plan_line "$p"; done
 
   if [ "$ASSUME_YES" != "1" ]; then
     confirm 'Proceed? [y/N]' || die "aborted"
@@ -242,6 +224,10 @@ do_uninstall() {
       rm -f "$b" && { ok "removed $b"; removed=$((removed+1)); }
     fi
   done
+  if [ -f "$SKILL_FILE" ]; then
+    rm -f "$SKILL_FILE" && { ok "removed $SKILL_FILE"; removed=$((removed+1)); }
+    rmdir "$(dirname "$SKILL_FILE")" 2>/dev/null || true
+  fi
   for p in "$cfg_path" "$cache_dir"; do
     if [ -e "$p" ]; then
       remove_owned "$p" && removed=$((removed+1))
@@ -313,7 +299,7 @@ uname_m=$(uname -m)
 case "$uname_s" in
   Linux)  OS=linux ;;
   Darwin) OS=darwin ;;
-  *)      die "unsupported OS: $uname_s (Handy Tools currently supports Linux and macOS)" ;;
+  *)      die "unsupported OS: $uname_s (this installer supports Linux and macOS; on Windows download the .zip from the release page)" ;;
 esac
 
 case "$uname_m" in
@@ -328,17 +314,11 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # ---- resolve version -------------------------------------------------------
 if [ -z "$VERSION" ]; then
   log "looking up latest release of $REPO"
-  # Handy Tools ships every CI-green commit as a calver pre-release
-  # (v{YYYY}.{M}.{D}-beta.{N}). GitHub's /releases/latest endpoint
-  # deliberately skips pre-releases, so we list /releases and pick the
-  # newest non-draft entry instead (pre-releases are fine — they're
-  # the norm pre-1.0).
+  # Every CI-green commit ships as a calver pre-release (v{YYYY}.{M}.{D}-beta.{N}).
+  # GitHub's /releases/latest skips pre-releases, so list /releases and pick
+  # the newest non-draft entry. "tag_name" precedes "draft" in each entry;
+  # buffer the tag and print it when "draft": false follows. No jq needed.
   api="https://api.github.com/repos/${REPO}/releases?per_page=10"
-  # GitHub's JSON emits "tag_name" before "draft" for each release entry.
-  # Buffer the most recent tag_name and print it when the following
-  # "draft": false is seen. POSIX-compatible, no jq.
-  # api_get distinguishes 403/404/etc and dies with a specific message; here
-  # we only have to handle a 2xx body that simply contained no usable tag.
   releases_json=$(api_get "$api")
   tag=$(printf '%s\n' "$releases_json" \
     | grep -E '"(tag_name|draft)"' \
@@ -362,14 +342,12 @@ log "installing $(bold "$(orange "Handy Tools v${VERSION}")") for $(amber "${OS}
 # ---- download & verify -----------------------------------------------------
 asset="${PROJECT_NAME}_${VERSION}_${OS}_${ARCH}.tar.gz"
 base="https://github.com/${REPO}/releases/download/v${VERSION}"
-asset_url="${base}/${asset}"
-sums_url="${base}/checksums.txt"
 
 log "downloading $asset"
-$DLO "$tmp/$asset" "$asset_url" || die "download failed: $asset_url"
+$DLO "$tmp/$asset" "${base}/${asset}" || die "download failed: ${base}/${asset}"
 
 log "downloading checksums.txt"
-$DLO "$tmp/checksums.txt" "$sums_url" || die "checksums download failed"
+$DLO "$tmp/checksums.txt" "${base}/checksums.txt" || die "checksums download failed"
 
 # Pick whichever sha256 tool exists. macOS ships shasum; most Linux ships sha256sum.
 if command -v sha256sum >/dev/null 2>&1; then
@@ -388,77 +366,44 @@ ok "checksum verified"
 
 # ---- install ---------------------------------------------------------------
 mkdir -p "$INSTALL_DIR"
-( cd "$tmp" && tar -xzf "$asset" )
+mkdir "$tmp/pkg"
+( cd "$tmp/pkg" && tar -xzf "../$asset" )
+[ -f "$tmp/pkg/handy" ] || die "expected handy in the archive but it was missing"
 
-# The tar produced by goreleaser puts handy / htools / htoolsd / htools-mcp
-# at the archive root. htools-gui ships in a separate archive (Wails desktop
-# is linux/amd64-only with CGO, so it can't share the linux+darwin tarball).
-for bin in handy htools htoolsd htools-mcp; do
-  [ -f "$tmp/$bin" ] || die "expected $bin in archive but it was missing"
-  install -m 0755 "$tmp/$bin" "$INSTALL_DIR/$bin"
-  ok "installed $(amber "$INSTALL_DIR/$bin")"
+# Install every known binary the archive carries. A pinned Go-era release
+# still ships htools & co, so keep those; otherwise remove leftovers from an
+# earlier Go install so the old commands don't linger next to the new handy.
+for bin in handy $LEGACY_BINS; do
+  if [ -f "$tmp/pkg/$bin" ]; then
+    install -m 0755 "$tmp/pkg/$bin" "$INSTALL_DIR/$bin"
+    ok "installed $(amber "$INSTALL_DIR/$bin")"
+  elif [ "$bin" != "handy" ] && [ -e "$INSTALL_DIR/$bin" ]; then
+    rm -f "$INSTALL_DIR/$bin" && ok "removed legacy $INSTALL_DIR/$bin"
+  fi
 done
 
-# ---- desktop GUI (linux/amd64 only) ---------------------------------------
-# Pull the matching GUI tarball when the platform supports it and the user
-# didn't opt out. Soft-fail throughout — a missing or mismatching GUI
-# tarball must not block the CLI install (the four binaries above are
-# already on disk and useful).
-#
-# Wails htools-gui is built against one of two incompatible webkit2gtk
-# ABIs. Ubuntu 22.04 / Debian 12 ship libwebkit2gtk-4.0; Ubuntu 24.04+
-# ship libwebkit2gtk-4.1; nothing currently ships both. The release
-# pipeline produces both tarballs (`handy-tools-gui_*` for 4.0,
-# `handy-tools-gui-webkit41_*` for 4.1); we pick the one that matches
-# what's actually loadable on this host.
-GUI_INSTALLED=0
-if [ "$NO_GUI" = "1" ]; then
-  log "skipping desktop GUI install (--no-gui set)"
-elif [ "$OS" != "linux" ] || [ "$ARCH" != "amd64" ]; then
-  log "desktop GUI is currently linux/amd64 only — skipping htools-gui"
-else
-  # Probe ldconfig for what's available. Prefer 4.1 when both are present
-  # (newer install, faster JS engine). Fall back to 4.0 if only the legacy
-  # ABI is loadable. If neither is present, guess 4.1 — `--install-deps`
-  # will pull libwebkit2gtk-4.1-0 from the missing-tools detection below,
-  # which only knows about 4.1.
-  if ldcache | grep -q 'libwebkit2gtk-4\.1\.so'; then
-    gui_variant="webkit41"
-    gui_asset="${PROJECT_NAME}-gui-webkit41_${VERSION}_${OS}_${ARCH}.tar.gz"
-  elif ldcache | grep -q 'libwebkit2gtk-4\.0\.so'; then
-    gui_variant="webkit40 (legacy)"
-    gui_asset="${PROJECT_NAME}-gui_${VERSION}_${OS}_${ARCH}.tar.gz"
+# ---- agent skill -----------------------------------------------------------
+if [ -f "$tmp/pkg/skills/handy/SKILL.md" ] && [ "$NO_SKILL" != "1" ]; then
+  if [ -d "$CLAUDE_DIR" ] || [ "$WITH_SKILL" = "1" ]; then
+    mkdir -p "$(dirname "$SKILL_FILE")"
+    install -m 0644 "$tmp/pkg/skills/handy/SKILL.md" "$SKILL_FILE"
+    ok "installed agent skill $(amber "$SKILL_FILE")"
   else
-    gui_variant="webkit41 (no libwebkit2gtk detected — defaulting to 4.1)"
-    gui_asset="${PROJECT_NAME}-gui-webkit41_${VERSION}_${OS}_${ARCH}.tar.gz"
-  fi
-  log "GUI ABI: $gui_variant"
-  gui_url="${base}/${gui_asset}"
-  log "downloading $gui_asset"
-  if $DLO "$tmp/$gui_asset" "$gui_url" 2>/dev/null; then
-    gui_expected=$(grep "  ${gui_asset}\$" "$tmp/checksums.txt" | awk '{print $1}')
-    if [ -z "$gui_expected" ]; then
-      warn "no checksum entry for $gui_asset — skipping GUI install"
-    else
-      gui_got=$(cd "$tmp" && $SHA "$gui_asset" | awk '{print $1}')
-      if [ "$gui_expected" != "$gui_got" ]; then
-        warn "GUI checksum mismatch: expected $gui_expected, got $gui_got — skipping GUI install"
-      else
-        ok "GUI checksum verified"
-        ( cd "$tmp" && tar -xzf "$gui_asset" )
-        if [ -f "$tmp/htools-gui" ]; then
-          install -m 0755 "$tmp/htools-gui" "$INSTALL_DIR/htools-gui"
-          ok "installed $(amber "$INSTALL_DIR/htools-gui")"
-          GUI_INSTALLED=1
-        else
-          warn "htools-gui missing from GUI tarball — skipping"
-        fi
-      fi
-    fi
-  else
-    warn "GUI tarball not found at $gui_url — skipping (this release may not include a desktop build)"
+    log "no $CLAUDE_DIR found; skipping the agent skill (re-run with --with-skill to install it)"
   fi
 fi
+
+# Point MCP setups still wired to the old htools-mcp at `handy mcp`. Print the
+# fix only: client configs are the user's files.
+for cfg in "$HOME/.claude.json" \
+           "$HOME/.config/Claude/claude_desktop_config.json" \
+           "$HOME/Library/Application Support/Claude/claude_desktop_config.json"; do
+  if [ -f "$cfg" ] && grep -q 'htools-mcp' "$cfg" 2>/dev/null; then
+    warn "$cfg still points an MCP server at htools-mcp, which is gone. The server is now \`handy mcp\`:"
+    echo "    $(orange "claude mcp remove handy-tools && claude mcp add -s user handy-tools -- \"$INSTALL_DIR/handy\" mcp")"
+    echo "    $(dim '(Claude Desktop: set "command" to the handy path and "args" to ["mcp"])')"
+  fi
+done
 
 # Warn if the install dir is not on PATH.
 case ":$PATH:" in
@@ -467,64 +412,38 @@ case ":$PATH:" in
      export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
 esac
 
-# ---- optional system tool detection / install -----------------------------
-# Source of truth for these names is internal/tools/sysdep/sysdep.go.
-# Keep this list in sync when adding new optional tools.
+# ---- optional system tools -------------------------------------------------
+# Same list as `handy doctor` (src/external.rs). Everything else is built in.
 needed_for() {
   case "$1" in
-    unrar)         echo "RAR archive extraction (incl. multi-part .partN.rar)" ;;
-    7z)            echo "7z multi-part extraction" ;;
-    pdftoppm)      echo "render PDF pages to images" ;;
-    pdftotext)     echo "extract text from PDFs" ;;
-    magick)        echo "decode HEIC/HEIF images; encode HEIC and WebP" ;;
-    libwebkit2gtk) echo "desktop app runtime — required to launch htools-gui" ;;
-    *)             echo "" ;;
+    unrar) echo "extract .rar archives (7z can do it too)" ;;
+    7z)    echo "extract split .7z.001 sets, and .rar without unrar" ;;
+    *)     echo "" ;;
   esac
 }
 
-ALL_TOOLS="unrar 7z pdftoppm pdftotext magick"
-# Only check for the libwebkit2gtk runtime when we actually installed the
-# desktop GUI; macOS users and --no-gui callers shouldn't see a GTK prompt.
-if [ "$GUI_INSTALLED" = "1" ]; then
-  ALL_TOOLS="$ALL_TOOLS libwebkit2gtk"
-fi
 missing=""
-for t in $ALL_TOOLS; do
-  # libwebkit2gtk is a shared library, not a command — detect via
-  # ldconfig (Linux). 4.0 (Ubuntu 22.04) and 4.1 (Ubuntu 24.04+) are both
-  # acceptable; Wails resolves whichever is present at startup.
-  if [ "$t" = "libwebkit2gtk" ]; then
-    if ldcache | grep -qE 'libwebkit2gtk-4\.(0|1)\.so'; then
-      continue
-    fi
-    missing="$missing $t"
-    continue
-  fi
-  if ! command -v "$t" >/dev/null 2>&1; then
-    # 7z has aliases (7zz, 7za); unrar has unrar-free.
-    case "$t" in
-      7z)    command -v 7zz >/dev/null 2>&1 || command -v 7za >/dev/null 2>&1 && continue ;;
-      unrar) command -v unrar-free >/dev/null 2>&1 && continue ;;
-    esac
-    missing="$missing $t"
-  fi
+for t in unrar 7z; do
+  case "$t" in
+    7z)    command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || command -v 7za >/dev/null 2>&1 || missing="$missing $t" ;;
+    unrar) command -v unrar >/dev/null 2>&1 || command -v unrar-free >/dev/null 2>&1 || missing="$missing $t" ;;
+  esac
 done
 missing=${missing# }
 
 if [ -z "$missing" ]; then
-  ok "all optional system tools are already installed"
+  ok "optional tools found: rar and split 7z are supported"
 else
   echo
-  echo "$(amber 'Optional system tools NOT installed') (Handy Tools will work; affected features will be disabled):"
+  echo "$(amber 'Optional tools not installed') (only needed for .rar and split .7z.001; everything else is built in):"
   for t in $missing; do
-    printf '  %s %-10s %s\n' "$(dim '-')" "$(orange "$t")" "$(needed_for "$t")"
+    printf '  %s %-6s %s\n' "$(dim '-')" "$(orange "$t")" "$(needed_for "$t")"
   done
 fi
 
 # Detect package manager for install hints / auto-install.
 PM=""
 PM_INSTALL=""
-PM_PKGS=""
 if [ "$OS" = "darwin" ] && command -v brew >/dev/null 2>&1; then
   PM=brew; PM_INSTALL="brew install"
 elif command -v apt-get >/dev/null 2>&1; then
@@ -535,79 +454,54 @@ elif command -v pacman >/dev/null 2>&1; then
   PM=pacman; PM_INSTALL="sudo pacman -S --noconfirm"
 fi
 
-# Map handy-tool -> package name per package manager.
+# Map tool -> package name per package manager (this list is its own source of truth).
 pkg_for() {
-  pm=$1; tool=$2
-  case "$pm:$tool" in
-    apt:unrar)         echo "unrar-free" ;;
-    apt:7z)            echo "p7zip-full" ;;
-    apt:pdftoppm|apt:pdftotext) echo "poppler-utils" ;;
-    apt:magick)        echo "imagemagick" ;;
-    apt:libwebkit2gtk) echo "libwebkit2gtk-4.1-0" ;;
-    dnf:unrar)         echo "unrar" ;;
-    dnf:7z)            echo "p7zip p7zip-plugins" ;;
-    dnf:pdftoppm|dnf:pdftotext) echo "poppler-utils" ;;
-    dnf:magick)        echo "ImageMagick" ;;
-    dnf:libwebkit2gtk) echo "webkit2gtk4.1" ;;
-    pacman:unrar)      echo "unrar" ;;
-    pacman:7z)         echo "p7zip" ;;
-    pacman:pdftoppm|pacman:pdftotext) echo "poppler" ;;
-    pacman:magick)     echo "imagemagick" ;;
-    pacman:libwebkit2gtk) echo "webkit2gtk-4.1" ;;
-    brew:unrar)        echo "unrar" ;;
-    brew:7z)           echo "p7zip" ;;
-    brew:pdftoppm|brew:pdftotext) echo "poppler" ;;
-    brew:magick)       echo "imagemagick" ;;
-    # brew:libwebkit2gtk intentionally omitted — we don't ship GUI on darwin.
+  case "$1:$2" in
+    apt:unrar)    echo "unrar" ;;
+    apt:7z)       echo "7zip" ;;
+    dnf:unrar)    echo "unrar" ;;
+    dnf:7z)       echo "p7zip p7zip-plugins" ;;
+    pacman:unrar) echo "unrar" ;;
+    pacman:7z)    echo "7zip" ;;
+    brew:unrar)   echo "sevenzip" ;; # brew has no unrar; 7zz extracts RAR
+    brew:7z)      echo "sevenzip" ;;
     *) echo "" ;;
   esac
 }
 
-if [ -n "$missing" ]; then
-  if [ -n "$PM" ]; then
-    seen=""
-    for t in $missing; do
-      pkgs=$(pkg_for "$PM" "$t")
-      [ -z "$pkgs" ] && continue
-      for p in $pkgs; do
-        case " $seen " in *" $p "*) ;; *) seen="$seen $p" ;; esac
-      done
+if [ -n "$missing" ] && [ -n "$PM" ]; then
+  seen=""
+  for t in $missing; do
+    for p in $(pkg_for "$PM" "$t"); do
+      case " $seen " in *" $p "*) ;; *) seen="$seen $p" ;; esac
     done
-    seen=${seen# }
-    cmd="$PM_INSTALL $seen"
-    PM_PKGS="$seen"
-
-    echo
-    echo "Detected package manager: $(amber "$PM")"
-    echo "To install everything missing in one go:"
-    echo "    $(orange "$cmd")"
-
-    if [ "$INSTALL_DEPS" = "1" ]; then
-      run=0
-      if [ "$ASSUME_YES" = "1" ]; then
-        run=1
-      else
-        printf '%s ' "$(amber 'Run it now? [y/N]')"
-        read -r ans </dev/tty || ans=""
-        case "$ans" in y|Y|yes|YES) run=1 ;; esac
-      fi
-      if [ "$run" = "1" ]; then
-        log "running: $cmd"
-        # shellcheck disable=SC2086
-        sh -c "$cmd"
-      else
-        echo "Skipped — run the command above when you're ready."
-      fi
+  done
+  seen=${seen# }
+  cmd="$PM_INSTALL $seen"
+  echo
+  echo "Detected package manager: $(amber "$PM")"
+  echo "To install them:"
+  echo "    $(orange "$cmd")"
+  if [ "$INSTALL_DEPS" = "1" ]; then
+    run=0
+    if [ "$ASSUME_YES" = "1" ]; then
+      run=1
+    elif confirm 'Run it now? [y/N]'; then
+      run=1
     fi
-  else
-    echo
-    echo "No supported package manager detected (apt/dnf/pacman/brew). Install the missing tools manually."
+    if [ "$run" = "1" ]; then
+      log "running: $cmd"
+      sh -c "$cmd"
+    else
+      echo "Skipped — run the command above when you're ready."
+    fi
   fi
+elif [ -n "$missing" ]; then
+  echo
+  echo "No supported package manager detected (apt/dnf/pacman/brew). Install unrar or 7z manually if you need them."
 fi
 
 echo
-log "done. Try: $(orange "$INSTALL_DIR/handy --help")"
-if [ "$GUI_INSTALLED" = "1" ]; then
-  log "      or:  $(orange "$INSTALL_DIR/handy")  $(dim '# opens the desktop app')"
-fi
-log "      or:  $(orange "$INSTALL_DIR/htools --version")  $(dim '# the low-level CLI')"
+log "done. Try: $(orange "handy --help")"
+log "      or:  $(orange "handy")  $(dim '# browse, extract and compress in the terminal')"
+log "      MCP: $(orange "claude mcp add -s user handy-tools -- \"$INSTALL_DIR/handy\" mcp")"

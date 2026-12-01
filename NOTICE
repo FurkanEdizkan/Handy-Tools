@@ -1,93 +1,85 @@
 Handy Tools — Third-Party Attribution
 =====================================
 
-Handy Tools is released under the MIT License (see the LICENSE file).
+Handy Tools (`handy`) is released under the MIT License (see the LICENSE file).
 
-It does not use a plugin system: each tool is either written in-house or
-binds a third-party library directly. The libraries below are credited to
-their authors, with the license each is distributed under (SPDX identifier).
-Every dependency ships its own full license text in its source module
-(Go module cache, or web/node_modules); consult those for the complete terms.
+The Rust libraries it links directly are credited below with the license each
+is distributed under (SPDX). Their transitive dependencies are all under
+permissive licenses (MIT, Apache-2.0, BSD-2/3-Clause, Zlib, bzip2-1.0.6,
+Unicode-3.0, Unlicense, CC0-1.0, MIT-0, 0BSD, BSL-1.0); `cargo deny check
+licenses` enforces that list in CI. Every crate ships its full license text in
+its source package (crates.io / ~/.cargo/registry).
 
-Go libraries (linked into htools, htoolsd and htools-gui)
----------------------------------------------------------
+Archive formats and codecs
+--------------------------
 
-- github.com/charmbracelet/bubbletea — MIT
-  Copyright (c) 2020-2025 Charmbracelet, Inc.
-  Terminal UI framework powering the htools TUI.
+- zstd (zstd-rs) — BSD-3-Clause (crate); the bundled zstd C library
+  (zstd-sys) is BSD-3-Clause. Copyright (c) Alexandre Bury; Copyright (c)
+  Meta Platforms, Inc. and affiliates.
+  Zstandard compression and decompression.
 
-- github.com/charmbracelet/lipgloss — MIT
-  Copyright (c) 2021-2023 Charmbracelet, Inc.
-  Terminal styling and layout for the TUI.
+- flate2 — MIT OR Apache-2.0. Copyright (c) Alex Crichton, Josh Triplett and
+  contributors. With zlib-rs (Zlib), Copyright the Trifecta Tech Foundation.
+  gzip/deflate decoding.
 
-- github.com/pdfcpu/pdfcpu — Apache-2.0
-  Copyright the pdfcpu Authors.
-  Pure-Go PDF merge and split.
+- gzp — Unlicense OR MIT. Copyright (c) Seth Stadick.
+  Parallel gzip compression.
 
-- github.com/klauspost/compress — BSD-3-Clause
-  Copyright (c) 2012 The Go Authors; Copyright (c) 2019 Klaus Post.
-  zstd and deflate compression for the archive tool.
+- bzip2 (bzip2-rs) — MIT OR Apache-2.0, with libbz2-rs-sys (bzip2-1.0.6).
+  Copyright the Trifecta Tech Foundation; bzip2 Copyright (c) Julian Seward.
+  bzip2 compression and decompression in pure Rust.
 
-- github.com/dsnet/compress — BSD-3-Clause
-  Copyright (c) 2015 Joe Tsai and The Go Authors.
-  bzip2 compression for the archive tool.
+- lzma-rust2 — Apache-2.0. Copyright Nils Hasenbanck and contributors.
+  xz / LZMA2 compression and decompression, multithreaded.
 
-- github.com/ulikunitz/xz — BSD-3-Clause
-  Copyright (c) 2014-2022 Ulrich Kunitz.
-  xz (tar.xz) compression and decompression for the archive tool.
+- sevenz-rust2 — Apache-2.0. Copyright Nils Hasenbanck and contributors.
+  7z reading and writing.
 
-- golang.org/x/image — BSD-3-Clause
-  Copyright 2009 The Go Authors.
-  WebP/BMP/TIFF image decoding and scaling.
+- tar (tar-rs) — MIT OR Apache-2.0. Copyright (c) Alex Crichton.
+  tar reading and writing.
 
-- github.com/wailsapp/wails/v2 — MIT
-  Copyright (c) 2018-Present Lea Anthony.
-  Native desktop shell for htools-gui.
+- zip (zip2) — MIT. Copyright (c) Mathijs van de Nes, Marli Frost, Ryan Levick
+  and contributors.
+  zip reading and writing.
 
-- google.golang.org/grpc — Apache-2.0
-  Copyright the gRPC Authors.
-  gRPC transport for htoolsd.
+Interface
+---------
 
-- google.golang.org/protobuf — BSD-3-Clause
-  Copyright (c) 2018 The Go Authors.
-  Protocol Buffers runtime for the generated API types.
+- ratatui — MIT. Copyright (c) Florian Dehau and the Ratatui Developers.
+  The terminal file browser (with crossterm, MIT, Copyright (c) Timon Post).
 
-- gopkg.in/yaml.v3 — MIT and Apache-2.0
-  Copyright the yaml.v3 authors (Canonical Ltd. and Kirill Simonov).
-  YAML decoding for the on-disk config.
+- rmcp (Model Context Protocol Rust SDK) — Apache-2.0. Copyright the Model
+  Context Protocol authors.
+  The `handy mcp` server.
 
-- github.com/modelcontextprotocol/go-sdk — Apache-2.0
-  Copyright the Model Context Protocol authors.
-  MCP server SDK used by htools-mcp to speak the protocol over stdio.
+- tokio — MIT. Copyright (c) Tokio Contributors.
+  Async runtime for the MCP server.
 
-Web frontend libraries (bundled into the embedded SPA)
-------------------------------------------------------
+- serde, serde_json — MIT OR Apache-2.0. Copyright (c) Erick Tryzelaar,
+  David Tolnay and contributors.
+  JSON output and MCP messages.
 
-- svelte — MIT
-  Copyright (c) 2016-2025 Svelte contributors.
-  Component framework for the web UI.
+- schemars — MIT. Copyright (c) Graham Esau.
+  JSON schemas for the MCP tool arguments.
 
-- svelte-spa-router — MIT
-  Copyright (c) Alessandro Segala and contributors.
-  Hash-based client-side routing.
+- lexopt — MIT. Copyright (c) Jan Verbeek.
+  Command-line parsing.
 
-- tailwindcss — MIT
-  Copyright (c) Tailwind Labs, Inc.
-  Utility CSS; its generated stylesheet ships in the bundle.
+- ctrlc — MIT OR Apache-2.0. Copyright (c) Antti Keränen and contributors.
+  Clean Ctrl-C / SIGTERM cancellation.
 
-The web build toolchain (Vite, Vitest, TypeScript, PostCSS, Autoprefixer,
-svelte-check) is used to build the project and is not redistributed.
+- tempfile — MIT OR Apache-2.0. Copyright (c) Steven Allen, the Rust Project
+  Developers and contributors.
+  Staging directories and atomic `.partial` files.
 
 Optional system binaries
 ------------------------
 
-Handy Tools can call these external programs at runtime when present; they
-are detected, not bundled or redistributed, so no license text is reproduced
-here. Each remains under its own license:
+handy can run these external programs when they are installed; they are
+detected at runtime, not bundled or redistributed, and each stays under its
+own license:
 
-  - ImageMagick (`magick`) — HEIC/WebP encode, HEIC decode
-  - Poppler (`pdftoppm`, `pdftotext`) — PDF render and text extraction
   - unrar — RAR extraction
-  - 7-Zip (`7z`) — 7z archives
+  - 7-Zip (`7z`, `7zz`, `7za`) — split 7z sets, and RAR when unrar is absent
 
-Adding a dependency? Add it to this file with its copyright and license.
+Adding a dependency? Add it here with its copyright and license.
