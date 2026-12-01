@@ -50,7 +50,8 @@ struct Item {
 struct Job {
     title: String,
     p: Arc<Progress>,
-    rx: Receiver<Result<PathBuf, Error>>,
+    /// The output, plus an extra line for the done box.
+    rx: Receiver<Result<(PathBuf, Option<String>), Error>>,
     started: Instant,
 }
 
@@ -60,6 +61,10 @@ enum Mode {
         input: String,
         sources: Vec<PathBuf>,
         format: usize,
+        /// Split size as typed (`700M`, `2G`); empty = one file.
+        split: String,
+        /// Typing goes to the split size instead of the name.
+        on_split: bool,
     },
     Running(Job),
     Done {
@@ -170,10 +175,21 @@ impl App {
         let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
         match &mut self.mode {
             Mode::Browse => self.browse_key(k.code, ctrl_c),
-            Mode::Name { input, format, .. } => match k.code {
+            Mode::Name {
+                input,
+                format,
+                split,
+                on_split,
+                ..
+            } => match k.code {
+                _ if !self.status.is_empty() && k.code != KeyCode::Enter => {
+                    self.status.clear(); // the old error goes with the next edit
+                    self.on_key(k);
+                }
                 KeyCode::Esc => self.mode = Mode::Browse,
                 _ if ctrl_c => self.mode = Mode::Browse,
                 KeyCode::Enter => self.start_compress(),
+                KeyCode::Up | KeyCode::Down => *on_split = !*on_split,
                 KeyCode::Tab | KeyCode::BackTab => {
                     let step = if k.code == KeyCode::Tab {
                         1
@@ -185,9 +201,13 @@ impl App {
                     *input = format!("{stem}{}", FORMATS[*format].ext());
                 }
                 KeyCode::Backspace => {
-                    input.pop();
+                    let field = if *on_split { split } else { input };
+                    field.pop();
                 }
-                KeyCode::Char(c) if !c.is_control() => input.push(c),
+                KeyCode::Char(c) if !c.is_control() => {
+                    let field = if *on_split { split } else { input };
+                    field.push(c);
+                }
                 _ => {}
             },
             Mode::Running(job) => {
@@ -276,10 +296,13 @@ impl App {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        self.status.clear();
         self.mode = Mode::Name {
             input,
             sources,
             format,
+            split: String::new(),
+            on_split: false,
         };
     }
 
@@ -290,33 +313,62 @@ impl App {
             ..Default::default()
         };
         self.spawn(title, move |p| {
-            crate::extract::extract(&req, p).map(|o| o.output)
+            crate::extract::extract(&req, p).map(|o| (o.output, None))
         });
     }
 
     fn start_compress(&mut self) {
-        let Mode::Name { input, sources, .. } = &self.mode else {
+        let Mode::Name {
+            input,
+            sources,
+            split,
+            ..
+        } = &self.mode
+        else {
             return;
         };
         if input.trim().is_empty() {
             return;
         }
+        let split = match split.trim() {
+            "" => None,
+            s => match crate::split::parse_size(s) {
+                Some(n) => Some(n),
+                None => {
+                    self.status = format!("split size {s:?}? use a size like 700M or 2G");
+                    return;
+                }
+            },
+        };
         let output = self.cwd.join(input.trim());
         let title = format!("compressing to {}", input.trim());
         let req = CompressRequest {
             sources: sources.clone(),
             output: Some(output),
+            split,
             ..Default::default()
         };
         self.marked.clear();
         self.spawn(title, move |p| {
-            crate::compress::compress(&req, p).map(|o| o.output)
+            crate::compress::compress(&req, p).map(|o| {
+                let parts = match o.parts.as_slice() {
+                    [] => None,
+                    [_] => Some("1 part".into()),
+                    [first, .., last] => Some(format!(
+                        "{} parts: {} … {}",
+                        o.parts.len(),
+                        file_name(first),
+                        file_name(last)
+                    )),
+                };
+                (o.output, parts)
+            })
         });
     }
 
     fn spawn<F>(&mut self, title: String, job: F)
     where
-        F: FnOnce(&Arc<Progress>) -> crate::Result<PathBuf> + Send + 'static,
+        F: FnOnce(&Arc<Progress>) -> crate::Result<(PathBuf, Option<String>)> + Send + 'static,
     {
         let p = Progress::new();
         let (tx, rx) = mpsc::channel();
@@ -348,12 +400,11 @@ impl App {
         let elapsed = hms(job.started.elapsed().as_secs());
         let warnings = job.p.warnings();
         let (ok, mut lines) = match result {
-            Ok(out) => {
+            Ok((out, extra)) => {
                 let _ = self.load(Some(&out));
-                (
-                    true,
-                    vec![format!("done in {elapsed}"), out.display().to_string()],
-                )
+                let mut l = vec![format!("done in {elapsed}"), out.display().to_string()];
+                l.extend(extra);
+                (true, l)
             }
             Err(e) => {
                 let _ = self.load(None);
@@ -420,7 +471,7 @@ impl App {
             Mode::Browse => {
                 "↑↓ move  ⏎ open/extract  space mark  c compress  ⌫ up  r refresh  q quit".into()
             }
-            Mode::Name { .. } => "type a name  Tab format  ⏎ start  Esc back".into(),
+            Mode::Name { .. } => "↑↓ name/split size  Tab format  ⏎ start  Esc back".into(),
             Mode::Running(_) => "Esc cancel".into(),
             Mode::Done { .. } => "any key: back  q quit".into(),
         };
@@ -431,21 +482,37 @@ impl App {
                 input,
                 sources,
                 format,
+                split,
+                on_split,
             } => {
                 let area = popup(body, 70, 7);
+                let focus = |on: bool, text: String| {
+                    if on {
+                        Line::from(format!("{text}▏")).bold()
+                    } else {
+                        Line::from(text)
+                    }
+                };
                 let what = if sources.len() == 1 {
                     file_name(&sources[0])
                 } else {
                     format!("{} items", sources.len())
                 };
+                let split_hint = if split.is_empty() && !*on_split {
+                    "one file  (↓ to split into parts, e.g. 2G)".to_string()
+                } else {
+                    split.clone()
+                };
                 let text = vec![
                     Line::from(format!("Compress {what} to:")),
-                    Line::from(format!("> {input}▏")).bold(),
+                    focus(!*on_split, format!("> {input}")),
+                    focus(*on_split, format!("split: {split_hint}")),
                     Line::from(format!(
                         "format: {}   (Tab to change)",
                         FORMATS[*format].name()
                     ))
                     .dim(),
+                    Line::from(self.status.as_str()).red(),
                 ];
                 f.render_widget(Clear, area);
                 f.render_widget(
@@ -657,5 +724,51 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names, ["big.bin"], "no partial output left");
+    }
+
+    #[test]
+    fn split_from_the_compress_dialog() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("docs")).unwrap();
+        let mut x = 0x9E37_79B9_7F4A_7C15u64; // xorshift: incompressible
+        let blob: Vec<u8> = (0..300_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        fs::write(d.path().join("docs/blob.bin"), &blob).unwrap();
+        let mut app = App::new(d.path().to_path_buf()).unwrap();
+        select(&mut app, "docs");
+
+        let type_split = |app: &mut App, size: &str| {
+            app.on_key(key(KeyCode::Char('c')));
+            app.on_key(key(KeyCode::Down));
+            for c in size.chars() {
+                app.on_key(key(KeyCode::Char(c)));
+            }
+            app.on_key(key(KeyCode::Enter));
+        };
+        type_split(&mut app, "12x");
+        assert!(matches!(app.mode, Mode::Name { .. }), "a bad size stays");
+        assert!(screen(&mut app).contains("700M or 2G"));
+        app.on_key(key(KeyCode::Backspace));
+        assert!(app.status.is_empty(), "the next edit clears the error");
+        assert!(matches!(&app.mode, Mode::Name { split, .. } if split == "12"));
+        app.on_key(key(KeyCode::Esc));
+
+        type_split(&mut app, "64K");
+        wait_done(&mut app);
+        let Mode::Done { ok, lines } = &app.mode else {
+            unreachable!()
+        };
+        assert!(ok, "{lines:?}");
+        let ext = format::default_format(false).ext();
+        let part = |i: usize| d.path().join(format!("docs{ext}.{i:03}"));
+        assert!(part(1).is_file() && part(2).is_file());
+        assert!(lines.iter().any(|l| l.contains(" parts: ")), "{lines:?}");
+        assert_eq!(app.selected().unwrap().path, part(1));
     }
 }
