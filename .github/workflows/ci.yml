@@ -53,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full
       - name: cargo test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
   deny:
     name: Deny
