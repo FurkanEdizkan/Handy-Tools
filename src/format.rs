@@ -65,6 +65,12 @@ impl Format {
 /// Format implied by a file name alone; never touches the disk. Used for `-o` names.
 pub fn from_ext(name: &str) -> Option<Format> {
     let lower = name.to_ascii_lowercase();
+    // A numbered part (`x.zip.001`) has the format of the archive it was cut from.
+    if let Some(stem) = split_part(&lower)
+        && let Some(f) = from_ext(&lower[..stem]).filter(|f| *f != Format::Rar)
+    {
+        return Some(f);
+    }
     let ends = |s: &str| lower.ends_with(s);
     Some(if ends(".zip") {
         Format::Zip
@@ -80,7 +86,7 @@ pub fn from_ext(name: &str) -> Option<Format> {
         Format::Tar(Codec::Xz)
     } else if ends(".rar") || numbered_suffix(&lower, ".r").is_some() {
         Format::Rar
-    } else if ends(".7z") || numbered_suffix(&lower, ".7z.").is_some() {
+    } else if ends(".7z") {
         Format::SevenZ
     } else if ends(".gz") {
         Format::Stream(Codec::Gz)
@@ -180,6 +186,11 @@ const MAX_UNIQUE: usize = 9999;
 /// Split `dir/name.tar.gz` into (`dir/name`, `.tar.gz`).
 pub fn split_ext(path: &str) -> (&str, &str) {
     let lower = path.to_ascii_lowercase();
+    if let Some(head) = split_part(&lower) {
+        // `x.7z.001` → (`x`, `.7z.001`)
+        let stem = split_ext(&path[..head]).0.len();
+        return path.split_at(stem);
+    }
     if let Some(c) = COMPOUND_EXTS.iter().find(|c| lower.ends_with(*c)) {
         return path.split_at(path.len() - c.len());
     }
@@ -223,7 +234,11 @@ pub fn unique_path(path: &Path) -> io::Result<PathBuf> {
 /// Volumes of a multi-part RAR (`x.part1.rar`, legacy `x.rar` + `x.r00`) or split 7z
 /// (`x.7z.001`), in order, plus the names of gaps. Single-part archives yield `[path]`.
 pub fn volumes(path: &Path, format: Format) -> (Vec<PathBuf>, Vec<String>) {
-    let dir = path.parent().unwrap_or(Path::new("."));
+    // A bare relative name (`x.7z.001`) has the empty path as its parent.
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let base = path
         .file_name()
         .map(|b| b.to_string_lossy().into_owned())
@@ -269,9 +284,7 @@ pub fn volumes(path: &Path, format: Format) -> (Vec<PathBuf>, Vec<String>) {
                 None
             }
         }
-        Format::SevenZ => numbered_suffix(&lower, ".7z.")
-            .map(|(stem_len, _)| (base[..stem_len].to_string(), ".7z.", "", 1, 3)),
-        _ => None,
+        _ => split_part(&lower).map(|stem| (base[..stem].to_string(), ".", "", 1, 3)),
     };
     let Some((stem, sep, suffix, first, width)) = scheme else {
         return single;
@@ -287,6 +300,9 @@ pub fn volumes(path: &Path, format: Format) -> (Vec<PathBuf>, Vec<String>) {
         })
         .collect();
     found.sort();
+    if found.is_empty() {
+        return single; // unreadable directory: let opening the file report it
+    }
     let mut missing = vec![];
     let mut want = first;
     for (i, _) in &found {
@@ -300,6 +316,15 @@ pub fn volumes(path: &Path, format: Format) -> (Vec<PathBuf>, Vec<String>) {
         found.into_iter().map(|(_, n)| dir.join(n)).collect(),
         missing,
     )
+}
+
+/// If `lower` is a numbered part of a split set (`x.7z.001`, `backup.001`), the length of
+/// the name it was cut from. Three digits is the 7-Zip/HJSplit pattern; longer numbers
+/// count only after a known archive extension, so `report.2024` isn't a part.
+pub(crate) fn split_part(lower: &str) -> Option<usize> {
+    let (stem, _) = numbered_suffix(lower, ".")?;
+    let digits = lower.len() - stem - 1;
+    (digits == 3 || (digits > 3 && from_ext(&lower[..stem]).is_some())).then_some(stem)
 }
 
 /// If `lower` ends with `sep` + digits, return (index where `sep` starts, number).
@@ -372,6 +397,10 @@ mod tests {
             ("a.r01", Format::Rar),
             ("a.7z", Format::SevenZ),
             ("a.7z.002", Format::SevenZ),
+            ("a.zip.001", Format::Zip),
+            ("a.tar.zst.003", Format::Tar(Codec::Zst)),
+            ("a.log.gz.001", Format::Stream(Codec::Gz)),
+            ("a.7z.1000", Format::SevenZ),
             ("a.log.gz", Format::Stream(Codec::Gz)),
             ("a.zst", Format::Stream(Codec::Zst)),
         ];
@@ -379,6 +408,8 @@ mod tests {
             assert_eq!(from_ext(name), Some(want), "{name}");
         }
         assert_eq!(from_ext("photo.png"), None);
+        assert_eq!(from_ext("report.2024"), None);
+        assert_eq!(from_ext("backup.001"), None); // no inner extension: sniffed instead
         assert_eq!(Format::parse("tar.zst"), Some(Format::Tar(Codec::Zst)));
         assert_eq!(Format::parse(".7z"), Some(Format::SevenZ));
         assert_eq!(Format::Tar(Codec::Xz).ext(), ".tar.xz");
@@ -435,6 +466,10 @@ mod tests {
         assert_eq!(split_ext("noext"), ("noext", ""));
         assert_eq!(split_ext(".hidden"), (".hidden", ""));
         assert_eq!(split_ext("v1.2/readme"), ("v1.2/readme", ""));
+        assert_eq!(split_ext("d/a.7z.001"), ("d/a", ".7z.001"));
+        assert_eq!(split_ext("a.tar.zst.002"), ("a", ".tar.zst.002"));
+        assert_eq!(split_ext("backup.001"), ("backup", ".001"));
+        assert_eq!(split_ext("report.2024"), ("report", ".2024"));
         let c: Vec<_> = candidates(Path::new("x/a.tar.zst")).take(3).collect();
         assert_eq!(
             c,
@@ -502,5 +537,31 @@ mod tests {
         let (parts, missing) = volumes(&d.path().join("b.7z.001"), Format::SevenZ);
         assert_eq!(parts.len(), 2);
         assert_eq!(missing, ["b.7z.002"]);
+    }
+
+    #[test]
+    fn numbered_volumes_for_any_format() {
+        let d = tempfile::tempdir().unwrap();
+        for n in [
+            "t.tar.zst.002",
+            "t.tar.zst.001",
+            "t.tar.zst",
+            "raw.001",
+            "raw.002",
+        ] {
+            write(d.path(), n, b"");
+        }
+        let (parts, missing) = volumes(&d.path().join("t.tar.zst.002"), Format::Tar(Codec::Zst));
+        let names: Vec<_> = parts
+            .iter()
+            .map(|p| p.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["t.tar.zst.001", "t.tar.zst.002"]);
+        assert!(missing.is_empty());
+        let (parts, _) = volumes(&d.path().join("raw.001"), Format::Zip);
+        assert_eq!(parts.len(), 2);
+        // a plain archive is one volume even when numbered siblings exist
+        let (parts, _) = volumes(&d.path().join("t.tar.zst"), Format::Tar(Codec::Zst));
+        assert_eq!(parts, [d.path().join("t.tar.zst")]);
     }
 }

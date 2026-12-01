@@ -3,9 +3,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use crate::extract::{counted, is_split_7z, open_stream, sevenz_err, stream_output_name, zip_err};
+use crate::extract::{counted, open_stream, sevenz_err, stream_output_name, zip_err};
 use crate::format::{self, Format};
 use crate::{Code, Error, Progress, Result};
 
@@ -65,10 +64,9 @@ pub fn list(
             )
         })?;
     let (volumes, missing) = format::volumes(src, format);
-    p.total.store(meta.len(), Ordering::Relaxed);
     let mut out = Listing {
         format,
-        volumes,
+        volumes: volumes.clone(),
         missing,
         entries: Vec::new(),
         total_entries: 0,
@@ -88,9 +86,14 @@ pub fn list(
         }
     };
 
+    if !out.missing.is_empty() {
+        p.warn("entries can't be read until the missing volumes are present");
+        return Ok(out);
+    }
+
     match format {
         Format::Tar(codec) => {
-            let mut ar = tar::Archive::new(open_stream(src, codec, p)?);
+            let mut ar = tar::Archive::new(open_stream(&volumes, codec, p)?);
             for entry in ar.entries().map_err(|e| Error::io("tar", e))? {
                 let e = entry.map_err(|e| Error::io("tar", e))?;
                 let t = e.header().entry_type();
@@ -114,7 +117,7 @@ pub fn list(
             }
         }
         Format::Zip => {
-            let mut ar = zip::ZipArchive::new(counted(src, p)?).map_err(zip_err)?;
+            let mut ar = zip::ZipArchive::new(counted(&volumes, p)?).map_err(zip_err)?;
             for i in 0..ar.len() {
                 // raw: names and sizes are readable without the password
                 let f = ar.by_index_raw(i).map_err(zip_err)?;
@@ -132,9 +135,10 @@ pub fn list(
                 });
             }
         }
-        Format::SevenZ if !is_split_7z(src) => {
+        Format::SevenZ => {
             let pw = password.map_or_else(sevenz_rust2::Password::empty, Into::into);
-            let ar = sevenz_rust2::ArchiveReader::new(counted(src, p)?, pw).map_err(sevenz_err)?;
+            let ar =
+                sevenz_rust2::ArchiveReader::new(counted(&volumes, p)?, pw).map_err(sevenz_err)?;
             for e in &ar.archive().files {
                 let link = e.has_windows_attributes
                     && e.windows_attributes & 0x8000 != 0
@@ -158,15 +162,10 @@ pub fn list(
             size: None,
             kind: Kind::File,
         }),
-        // ponytail: RAR and split 7z need the external tool to list; extract to inspect.
-        Format::Rar | Format::SevenZ => p.warn(format!(
-            "entry listing isn't available for {}; extract it to see the contents",
-            if format == Format::Rar {
-                "RAR"
-            } else {
-                "split 7z"
-            }
-        )),
+        // ponytail: RAR needs the external tool to list; extract to inspect.
+        Format::Rar => {
+            p.warn("entry listing isn't available for RAR; extract it to see the contents")
+        }
     }
     Ok(out)
 }

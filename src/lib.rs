@@ -10,6 +10,7 @@ pub mod extract;
 pub mod format;
 pub mod list;
 pub mod mcp;
+pub mod split;
 pub mod tui;
 
 use std::fmt;

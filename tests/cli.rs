@@ -58,6 +58,34 @@ fn plain_output_is_just_the_path() {
 }
 
 #[test]
+fn split_compress_and_extract_by_relative_part_name() {
+    let d = tempfile::tempdir().unwrap();
+    let blob = noise(300_000);
+    write(d.path(), "data/blob.bin", &blob);
+    write(d.path(), "data/x.txt", b"x");
+    let c = handy(
+        d.path(),
+        &["c", "data", "-o", "set.tar", "--split", "64K", "--json"],
+    );
+    let out = json(&c);
+    assert_eq!(out["ok"], true, "{out}");
+    let parts = out["parts"].as_array().unwrap();
+    assert!(parts.len() >= 4, "{out}");
+    assert_eq!(out["output"], parts[0]);
+    assert!(parts[0].as_str().unwrap().ends_with("set.tar.001"));
+
+    std::fs::remove_dir_all(d.path().join("data")).unwrap();
+    let x = handy(d.path(), &["x", "set.tar.002", "--json"]); // relative, not the first part
+    assert_eq!(json(&x)["ok"], true, "{}", stdout(&x));
+    assert_eq!(std::fs::read(d.path().join("data/blob.bin")).unwrap(), blob);
+
+    let bad = handy(d.path(), &["c", "data", "--split", "lots"]);
+    assert_eq!(bad.status.code(), Some(1));
+    let wrong_verb = handy(d.path(), &["x", "set.tar.001", "--split", "1G"]);
+    assert_eq!(wrong_verb.status.code(), Some(1));
+}
+
+#[test]
 fn non_archive_file_is_exit_1_with_a_hint() {
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "notes.txt", b"plain");

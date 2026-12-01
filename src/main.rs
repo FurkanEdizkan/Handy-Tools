@@ -27,19 +27,21 @@ usage:
   handy <folder>                  compress into <folder>.tar.zst (Linux), .tar.gz (macOS), .zip (Windows)
   handy x <archive> [-o DIR]      extract (into DIR instead of a fresh folder)
   handy c <path>... [-o FILE]     compress; the format follows FILE's extension
+  handy c <path> -o F --split 2G  compress into parts F.001, F.002, ... (extract with handy x F.001)
   handy ls <archive>              list entries without extracting
-  handy doctor                    show optional tools (unrar, 7z) and how to install them
+  handy doctor                    show optional tools for RAR (unrar, 7z) and how to install them
   handy tui [DIR]                 open the file browser in DIR
   handy mcp [--allow-roots DIRS]  serve extract/compress/list/doctor over MCP (stdio)
   handy version | help
 
-formats: zip, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, .gz/.bz2/.xz/.zst;
-         rar and split .7z.001 via unrar/7z
+formats: zip, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, .gz/.bz2/.xz/.zst,
+         split sets of any of them (x.7z.001, x.zip.001, ...); rar via unrar/7z
 
 options:
   -o, --output PATH    extract: target directory · compress: output file
   -f, --format FMT     compress: force a format (tar.zst, zip, 7z, gz, ...)
   -l, --level 1-9      compress: 1 = fastest, 9 = smallest
+      --split SIZE     compress: parts of SIZE (64K, 500M, 2G; 1024-based) named FILE.001, ...
       --password PW    extract/list: password for encrypted zip/7z/rar
       --overwrite      replace existing files instead of picking a free name
       --limit N        list: show at most N entries (default 1000)
@@ -57,6 +59,7 @@ struct Opts {
     output: Option<PathBuf>,
     format: Option<String>,
     level: Option<u32>,
+    split: Option<u64>,
     password: Option<String>,
     overwrite: bool,
     limit: Option<usize>,
@@ -106,6 +109,14 @@ fn parse(args: Vec<OsString>) -> Result<Opts, Error> {
                 }
                 o.level = Some(v);
                 o.seen.push("level");
+            }
+            Long("split") => {
+                let v = p.value().map_err(err)?.string().map_err(err)?;
+                let n = handy::split::parse_size(&v).ok_or_else(|| {
+                    bad(format!("--split: can't read size {v:?} (try 500M or 2G)"))
+                })?;
+                o.split = Some(n);
+                o.seen.push("split");
             }
             Long("password") => {
                 o.password = Some(p.value().map_err(err)?.string().map_err(err)?);
@@ -222,7 +233,7 @@ fn tui(dir: PathBuf) -> ExitCode {
 fn dispatch(verb: &str, o: Opts) -> Result<(), Error> {
     match verb {
         "x" | "extract" => {
-            o.reject("extract", &["format", "level", "limit"])?;
+            o.reject("extract", &["format", "level", "limit", "split"])?;
             let src = one_path(&o, "extract")?;
             run_extract(&o, src)
         }
@@ -234,7 +245,7 @@ fn dispatch(verb: &str, o: Opts) -> Result<(), Error> {
             run_compress(&o)
         }
         "ls" | "list" => {
-            o.reject("list", &["output", "format", "level", "overwrite"])?;
+            o.reject("list", &["output", "format", "level", "overwrite", "split"])?;
             let src = one_path(&o, "list")?;
             run_list(&o, src)
         }
@@ -253,7 +264,7 @@ fn dispatch(verb: &str, o: Opts) -> Result<(), Error> {
                     )
                     .with_detail(format!("to compress it, run: handy c {}", shell_quote(src))));
                 }
-                o.reject("extract", &["format", "level", "limit"])?;
+                o.reject("extract", &["format", "level", "limit", "split"])?;
                 run_extract(&o, src)
             } else {
                 Err(bad(format!("no such file or command: {}", src.display())))
@@ -305,6 +316,7 @@ fn run_compress(o: &Opts) -> Result<(), Error> {
         format,
         level: o.level,
         overwrite: o.overwrite,
+        split: o.split,
     };
     let (out, p, elapsed) = with_progress(o, |p| compress::compress(&req, p))?;
     finish(
@@ -315,6 +327,7 @@ fn run_compress(o: &Opts) -> Result<(), Error> {
             "action": "compress",
             "sources": o.paths,
             "output": out.output,
+            "parts": out.parts.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect::<Vec<_>>(),
             "format": out.format.name(),
             "entries": out.entries,
             "bytes": out.bytes,
